@@ -860,7 +860,7 @@ $('#addFinish').onclick = async (e) => {
 
 // ---------- add a machine ----------
 // Shows a one-line command with a one-time code. Run on the other machine, it downloads the agent
-// from this page's address, pairs, and installs it as a background service.
+// binary from this page's address, pairs, and installs it as a background service.
 
 const msheet = $('#msheet');
 let pair = null, pairOs = 'unix', pairCount = 0;
@@ -869,8 +869,8 @@ function pairCommand() {
   if (!pair) return '…';
   const hub = location.origin;
   return pairOs === 'win'
-    ? `$d="$HOME\\.claude-accounts-agent"; mkdir -Force $d | Out-Null; iwr ${hub}/agent.mjs -OutFile "$d\\agent.mjs"; node "$d\\agent.mjs" setup ${hub} ${pair.code}`
-    : `mkdir -p ~/.claude-accounts-agent && curl -fsSL ${hub}/agent.mjs -o ~/.claude-accounts-agent/agent.mjs && node ~/.claude-accounts-agent/agent.mjs setup ${hub} ${pair.code}`;
+    ? `$d="$HOME\\.claude-accounts-agent"; mkdir -Force $d | Out-Null; $a=if($env:PROCESSOR_ARCHITECTURE -eq 'ARM64'){'arm64'}else{'amd64'}; iwr ${hub}/download/windows-$a -OutFile "$d\\claude-accounts-manager.exe"; & "$d\\claude-accounts-manager.exe" agent setup ${hub} ${pair.code}`
+    : `curl -fsSL ${hub}/install.sh | sh -s -- ${hub} ${pair.code}`;
 }
 
 function renderPair() {

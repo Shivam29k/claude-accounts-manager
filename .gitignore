@@ -1,6 +1,9 @@
-node_modules/
 *.log
 .DS_Store
+# Build output
+/claude-accounts-manager
+/claude-accounts-manager.exe
+/dist/
 # Never commit app data: it contains OAuth tokens.
 .claude-accounts-manager/
 state.json

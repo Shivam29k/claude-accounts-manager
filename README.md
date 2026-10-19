@@ -19,12 +19,14 @@ If you have more than one Claude subscription, you know the routine. An account 
 
 ## Install
 
-The app runs on Linux or WSL with Node.js 20+ and Claude Code. No npm dependencies. To use your accounts on a Mac or a Windows PC too, add it as another machine (below).
+It's a single binary with nothing else to install. The dashboard (the hub) runs on Linux or WSL next to Claude Code, and uses about 15 MB of memory. To use your accounts on a Mac or a Windows PC too, add it as another machine (below).
 
 ```sh
-git clone https://github.com/Shivam29k/claude-accounts-manager.git
-cd claude-accounts-manager
-npm start
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/Shivam29k/claude-accounts-manager/releases/latest/download/claude-accounts-manager-linux-amd64 \
+  -o ~/.local/bin/claude-accounts-manager    # use -linux-arm64 on ARM
+chmod +x ~/.local/bin/claude-accounts-manager
+claude-accounts-manager
 ```
 
 Open http://127.0.0.1:4330. The account Claude Code is signed in with shows up right away.
@@ -34,11 +36,12 @@ To keep it running in the background (it has to, for auto-switch), use the syste
 ```sh
 mkdir -p ~/.config/systemd/user
 cp deploy/claude-accounts-manager.service ~/.config/systemd/user/
-# set the node and checkout paths in ExecStart first
 systemctl --user daemon-reload
 systemctl --user enable --now claude-accounts-manager
 loginctl enable-linger "$USER"
 ```
+
+To build it yourself instead, install [Go](https://go.dev/dl/) 1.26 or newer and run `make` in a clone of this repository.
 
 ## Use it from your phone
 
@@ -58,13 +61,13 @@ Then open `https://<machine>.<tailnet>.ts.net:10001` and add it to your home scr
 
 ## More machines
 
-Run the app on one always-on machine (the hub), then add your other machines to it. They need Node.js 20+, Claude Code, and to be on the same tailnet.
+Run the app on one always-on machine (the hub), then add your other machines to it. They need Claude Code and to be on the same tailnet; nothing else.
 
 1. Click **Add machine** and copy the command (macOS/Linux or Windows).
-2. Run it on the other machine. It downloads a small agent from the hub, pairs with a one-time code and installs itself as a background service (systemd, launchd or a logon task).
+2. Run it on the other machine. It downloads the same binary from the hub, pairs with a one-time code and installs itself as a background service (systemd, launchd or a logon task). The agent uses about 10 MB of memory.
 3. The machine gets its own column in the accounts table. A filled dot marks the account it uses; click another dot in its column to move it. Click the machine's name for its details, to rename or to remove it.
 
-Whatever account the machine was signed in to is kept: it's added to the hub if it's new. Before changing a machine's login, the agent saves the previous one in `~/.claude-accounts-agent/backups`. Each machine auto-switches on its own, preferring accounts no other machine is using, since machines on one account share its limits. To stop, run `node ~/.claude-accounts-agent/agent.mjs uninstall` there.
+Whatever account the machine was signed in to is kept: it's added to the hub if it's new. Before changing a machine's login, the agent saves the previous one in `~/.claude-accounts-agent/backups`. Each machine auto-switches on its own, preferring accounts no other machine is using, since machines on one account share its limits. `~/.claude-accounts-agent/claude-accounts-manager agent status` shows what a machine is doing; `agent uninstall` stops it there.
 
 ## Good to know
 
@@ -86,6 +89,7 @@ Environment variables. Everything else is set in the UI.
 | `CAM_ALLOWED_LOGINS` | | Tailscale logins allowed in, comma-separated |
 | `CAM_DATA_DIR` | `~/.claude-accounts-manager` | Saved accounts and backups |
 | `CAM_CLAUDE_DIR` | `~/.claude` | Claude Code's config directory |
+| `CAM_CLAUDE_JSON` | `~/.claude.json` | Claude Code's profile file |
 | `CAM_CLAUDE_BIN` | `claude` on `PATH` | Claude Code executable |
 
 ## How it works
@@ -98,9 +102,21 @@ Other machines get access tokens only. The hub keeps every refresh token and ren
 
 Saved logins are OAuth tokens stored in `~/.claude-accounts-manager/state.json` (mode 600), the same way Claude Code stores its own on Linux. The page never receives tokens, and the API rejects requests from other websites. Each machine authenticates with its own token (only a hash is stored on the hub); removing the machine in the dashboard locks its agent out.
 
+## Upgrading from the Node.js version
+
+Your saved accounts, machines and token history carry over as they are. On the hub, stop the old service, install the binary as above and point the service's `ExecStart` at it. Agents that are already paired keep working with the new hub. To move one to the binary too, run this on that machine, with your hub's address and the right platform (`darwin-arm64`, `darwin-amd64`, `linux-amd64` or `linux-arm64`):
+
+```sh
+curl -fsSL https://<hub>/download/darwin-arm64 -o ~/.claude-accounts-agent/claude-accounts-manager
+chmod +x ~/.claude-accounts-agent/claude-accounts-manager
+~/.claude-accounts-agent/claude-accounts-manager agent setup
+```
+
+`agent setup` without a code reuses the existing pairing and replaces the old background service.
+
 ## Contributing
 
-`npm test` runs the test suite. It needs no network and doesn't touch your Claude files.
+`make test` runs the test suite. It needs no network and doesn't touch your Claude files. `make release VERSION=x.y.z` builds every platform into `dist/`; pushing a `v*` tag publishes them as a GitHub release.
 
 ## Disclaimer
 
