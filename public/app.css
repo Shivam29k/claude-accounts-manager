@@ -85,6 +85,12 @@ main.wide { max-width: 1040px; }
 .seat:focus-visible { outline: none; }
 .seat:focus-visible i { outline: 2px solid var(--orange); outline-offset: 3px; }
 .seat span { display: none; }
+.use { display: none; }
+.menu .pick { display: grid; grid-template-columns: 12px 1fr; column-gap: 10px; align-items: center; }
+.menu .pick i { width: 12px; height: 12px; border-radius: 50%; border: 2px solid #4A4945; grid-row: span 2; }
+.menu .pick.cur i { border-color: var(--orange); background: var(--orange); }
+.menu .pick.away i { border-style: dashed; }
+.menu .pick em { font-style: normal; font-size: 12px; color: var(--text-3); }
 .tr.row.empty { color: var(--text-3); font-size: 13px; }
 .gone .link { margin-left: 10px; padding: 0; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 
@@ -119,6 +125,7 @@ main.wide { max-width: 1040px; }
 .row.skip .nm b, .row.skip .nm-mail, .row.skip .mc { opacity: .5; }
 .mc-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; min-width: 0; }
 .mc-top b { flex: none; }
+.mc-v { flex: none; display: inline-flex; align-items: baseline; gap: 5px; }
 .mc-r { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; min-width: 0; font-variant-numeric: tabular-nums; }
 .mc-r svg { width: 10px; height: 10px; flex: none; }
 .mc-top b { font-size: 13px; font-weight: 600; }
@@ -237,38 +244,79 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .cmd { margin: 10px 0 0; padding: 11px 12px; border-radius: 9px; background: var(--bg); border: 1px solid var(--rule); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text); white-space: pre-wrap; word-break: break-all; user-select: all; -webkit-user-select: all; }
 #pairCopy { width: 100%; margin-top: 10px; }
 
-/* Phone: rows become two lines, header row hides, each meter names itself */
+/* Phone: one screen. The title is the icon, each account is two lines (name and the machines on
+   it, then its meters), a machine moves to an account through the "Use" picker. */
 @media (max-width: 700px) {
-  main { padding: calc(18px + env(safe-area-inset-top)) 12px calc(32px + env(safe-area-inset-bottom)); }
-  .top h1 { font-size: 20px; gap: 9px; }
-  .top h1 img { width: 26px; height: 26px; }
-  .pill { width: 100%; }
-  .pill input[type=range] { flex: 1; width: auto; }
+  main { padding: calc(12px + env(safe-area-inset-top)) 10px calc(24px + env(safe-area-inset-bottom)); }
+  .top { flex-wrap: nowrap; gap: 10px; }
+  .top > div:first-child { flex: none; }
+  .top h1 img { width: 30px; height: 30px; }
+  .h1-t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .status { position: absolute; left: 10px; right: 10px; margin-top: 8px; }
+  .pill { flex: 1; min-width: 0; gap: 8px; padding: 5px 6px 5px 10px; }
+  .pill input[type=range] { flex: 1; min-width: 0; width: auto; }
+  .pill output { min-width: 30px; }
+  .chev { width: 26px; height: 26px; }
+  .alerts, .collapse { margin-top: 10px; }
+  .collapse.closed { margin-top: 0; }
   .opts { padding: 10px 12px; gap: 10px; }
+  .accounts { margin-top: 10px; }
   .tr.th { display: none; }
-  .tr.row { display: flex; flex-wrap: wrap; gap: 10px 12px; padding: 12px; }
+  .tr.row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 8px; padding: 9px 10px 11px; min-height: 0; }
   .tr.row:first-of-type { border-top: 0; }
-  .nm { flex: 1 1 0; order: 0; }
-  .act { order: 1; } .dots { order: 2; } .br { display: block; order: 3; flex-basis: 100%; height: 0; }
+  .nm { flex: 1 1 0; padding: 0; gap: 4px; }
+  .nm-mail { display: none; }
+  .ph-no { display: none; }
+  .nm b { font-size: 15px; }
+  .nm-line { flex-wrap: nowrap; gap: 6px; overflow: hidden; }
+  .nm b { flex: 0 0 auto; max-width: 100%; }
+  .tag { font-size: 10.5px; padding: 3px 5px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .seats { display: flex; order: 1; flex: 0 1 auto; min-width: 0; max-width: 50%; }
+  .seat { display: none; }
+  .use { display: inline-flex; align-items: center; gap: 5px; min-width: 0; height: 24px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--rule); background: none; color: var(--text-2); font-size: 12px; font-weight: 550; cursor: pointer; }
+  .use.on { padding: 0 9px 0 8px; border-color: rgb(217 119 87 / .5); background: rgb(217 119 87 / .1); color: var(--orange); }
+  .use.on.away { border-color: var(--rule); background: none; color: var(--text-3); }
+  .use i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .use span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .use b { flex: none; font-weight: 650; }
+  .dots { order: 2; width: 24px; margin-right: -4px; }
+  .br { display: block; order: 3; flex-basis: 100%; height: 0; margin: -3px 0; }
   .mc, .gone { order: 4; flex: 1 1 0; min-width: 0; }
-  .mc-k { display: block; margin-bottom: 2px; }
-  .grip { display: grid; place-items: center; width: 18px; height: 28px; margin-left: -4px; color: var(--text-3); touch-action: none; cursor: grab; flex: none; }
-  .grip svg { width: 12px; height: 12px; }
-  .tfoot { padding: 0 12px; }
-  .seats { display: flex; order: 5; flex-basis: 100%; flex-wrap: wrap; gap: 6px; }
-  .seat { width: auto; height: 30px; padding: 0 11px 0 9px; display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--rule); border-radius: 99px; }
-  .seat i { width: 12px; height: 12px; }
-  .seat.on i { box-shadow: none; }
-  .seat span { display: inline; font-size: 12.5px; }
-  .seat.on { border-color: rgb(217 119 87 / .5); background: rgb(217 119 87 / .1); color: var(--orange); }
-  .seat.on.away { border-color: var(--rule); background: none; color: var(--text-3); }
-  .seat:disabled { display: none; }
-  .chart { padding: 14px 12px; }
-  .ch-head { flex-wrap: wrap; }
-  .ctrls { width: 100%; justify-content: space-between; flex-wrap: wrap; }
-  .seg button { padding: 5px 8px; }
-  .plot { height: 160px; }
-  .activity { padding: 0 4px; }
-  .activity li { grid-template-columns: 64px 1fr; }
+  .mc-top { gap: 4px; }
+  .mc-v { gap: 4px; }
+  .mc-k { display: inline; font-size: 11.5px; color: var(--text-3); }
+  .mc-r svg { display: none; }
+  .mc-top b { font-size: 12.5px; }
+  .mc-r { font-size: 11px; }
+  .mc-r.ns { display: none; }
+  .bar { height: 5px; margin-top: 5px; }
+  .bar s { top: -2px; bottom: -2px; }
+  .grip { display: grid; place-items: center; width: 14px; height: 24px; margin-left: -2px; color: var(--text-3); touch-action: none; cursor: grab; flex: none; }
+  .grip svg { width: 11px; height: 11px; }
+  .tfoot { padding: 0 10px; min-height: 42px; }
+  .tf-l { gap: 14px; }
+  .tfoot .link { white-space: nowrap; font-size: 12.5px; }
+  .chart { margin-top: 10px; padding: 12px 10px 12px; }
+  .ch-head { flex-direction: column; align-items: stretch; gap: 8px; }
+  .ch-head > div:first-child { display: flex; align-items: baseline; gap: 8px; }
+  .hero { margin-top: 0; }
+  .hero b { font-size: 20px; }
+  .hero span { font-size: 12px; }
+  .ctrls { justify-content: space-between; flex-wrap: nowrap; gap: 6px; }
+  .seg { padding: 2px; }
+  .seg button { padding: 4px 6px; font-size: 11px; }
+  #views { flex: 1 1 auto; min-width: 0; }
+  #views button { flex: 1 1 auto; min-width: 0; padding: 4px 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #ranges { flex: none; }
+  .plot { height: 112px; margin-top: 12px; }
+  .grid { left: 32px; }
+  .grid span { left: -32px; width: 26px; font-size: 10px; }
+  .bins { left: 32px; }
+  .xl { margin: 6px 0 0 32px; }
+  .xl span { font-size: 10.5px; }
+  .legend { margin-top: 10px; gap: 6px 14px; font-size: 12px; }
+  .activity { margin-top: 18px; padding: 0 4px; }
+  .activity li { grid-template-columns: 64px 1fr; gap: 10px; padding: 8px 0; font-size: 12.5px; }
+  .activity time { white-space: nowrap; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }

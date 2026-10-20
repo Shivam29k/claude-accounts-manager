@@ -47,7 +47,8 @@ function columns() {
     for (const m of a.meters) {
       if (cols.has(m.id)) continue;
       const label = m.cat === 'session' ? '5-hour' : m.cat === 'weekly' ? 'Weekly' : m.label.replace(/^Weekly, /, '');
-      cols.set(m.id, { id: m.id, cat: m.cat, label });
+      const short = m.cat === 'session' ? '5h' : m.cat === 'weekly' ? 'Week' : label; // phones
+      cols.set(m.id, { id: m.id, cat: m.cat, label, short });
     }
   }
   const rank = (c) => (c.cat === 'session' ? 0 : c.cat === 'weekly' ? 1 : 2);
@@ -61,6 +62,7 @@ const machineById = (id) => S.machines.find((m) => m.id === id);
 const accountOf = (m) => S.accounts.find((a) => a.id === m.activeId);
 const machinesOn = (a) => S.machines.filter((m) => m.activeId === a.id);
 const OS = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' };
+const phone = () => matchMedia('(max-width: 700px)').matches;
 
 // ---------- page ----------
 
@@ -99,7 +101,7 @@ function render() {
   $('#scopedName').textContent = models.length ? models.join(', ') : 'Per-model';
 
   if (!drag && !renaming) renderTable();
-  $('#checked').textContent = `Checked ${ago(Math.max(0, ...S.accounts.map((a) => a.usageAt || 0)))}`;
+  $('#checked').textContent = `${phone() ? '' : 'Checked '}${ago(Math.max(0, ...S.accounts.map((a) => a.usageAt || 0)))}`;
   renderLog();
 }
 
@@ -107,27 +109,27 @@ function render() {
 // The full wording and the exact day and time are in the tooltip.
 const ICON_RESET = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>';
 function resetText(m, idle) {
-  if (idle) return '<span class="mc-r">not started</span>';
+  if (idle) return '<span class="mc-r ns">not started</span>';
   if (!m?.resetsAt) return '';
   const when = untilText(m.resetsAt);
   return `<span class="mc-r" aria-label="resets ${esc(when)}">${ICON_RESET}${when === 'now' ? 'now' : esc(when.replace(/^in /, ''))}</span>`;
 }
-// The limit's name sits above the line on phones (desktop has the column header instead).
-const nameLine = (label) => `<div class="mc-k">${esc(label)}</div>`;
+// The limit's short name sits before the number on phones (desktop has the column header instead).
+const value = (c, b) => `<span class="mc-v"><span class="mc-k">${esc(c.short)}</span>${b}</span>`;
 const resetClock = (iso) => new Date(iso).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 
 function meterCell(a, c) {
   const m = a.meters.find((x) => x.id === c.id);
   if (!m && c.cat === 'session' && a.sessionIdle) {
-    return `<div class="mc" title="5-hour window not started">${nameLine(c.label)}<div class="mc-top"><b class="idle">Idle</b>${resetText(null, true)}</div><div class="bar"></div></div>`;
+    return `<div class="mc" title="5-hour window not started"><div class="mc-top">${value(c, '<b class="idle">Idle</b>')}${resetText(null, true)}</div><div class="bar"></div></div>`;
   }
-  if (!m) return `<div class="mc off">${nameLine(c.label)}<div class="mc-top"><b>–</b></div><div class="bar"></div></div>`;
+  if (!m) return `<div class="mc off"><div class="mc-top">${value(c, '<b>–</b>')}</div><div class="bar"></div></div>`;
   const counted = S.settings.watch[m.cat] && m.active;
   const lv = counted ? level(m.pct, limitOf(a)) : '';
   const idle = m.cat === 'session' && a.sessionIdle;
   const title = idle ? '5-hour window not started' : `${c.label}: ${Math.round(m.pct)}% used${m.resetsAt ? `, resets ${resetClock(m.resetsAt)}` : ''}${counted ? '' : ' (not watched)'}`;
   return `<div class="mc ${m.active ? '' : 'off'}" title="${esc(title)}">
-    ${nameLine(c.label)}<div class="mc-top">${idle ? '<b class="idle">Idle</b>' : `<b class="num ${lv}">${Math.round(m.pct)}%</b>`}${resetText(m, idle)}</div>
+    <div class="mc-top">${value(c, idle ? '<b class="idle">Idle</b>' : `<b class="num ${lv}">${Math.round(m.pct)}%</b>`)}${resetText(m, idle)}</div>
     <div class="bar"><i class="${lv}" style="width:${Math.min(100, Math.max(0, m.pct))}%"></i>${counted && S.settings.autoSwitch ? `<s style="left:${limitOf(a)}%"></s>` : ''}</div>
   </div>`;
 }
@@ -146,6 +148,19 @@ function seat(a, m) {
   return `<button class="seat ${on ? 'on' : ''} ${m.online ? '' : 'away'}" role="radio" aria-checked="${on}" ${a.authError ? 'disabled' : ''} data-act="seat" data-id="${a.id}" data-machine="${m.id}" title="${esc(label)}" aria-label="${esc(label)}"><i></i><span>${esc(m.name)}</span></button>`;
 }
 
+// Phones show one pill for the machines on an account ("MacBook Pro +2"), or "Use" when none are;
+// either opens the picker of which machine moves to it.
+function useButton(a) {
+  const on = machinesOn(a);
+  if (on.length) {
+    const label = on.map((m) => m.name).join(', ');
+    return `<button class="use on ${on.some((m) => m.online) ? '' : 'away'}" data-pick="${a.id}" aria-haspopup="menu" aria-label="${esc(`Used by ${label}`)}"><i></i><span>${esc(on[0].name)}</span>${on.length > 1 ? `<b>+${on.length - 1}</b>` : ''}</button>`;
+  }
+  if (a.authError) return '';
+  if (!multi()) return machinesOn(a).length ? '' : `<button class="use" data-act="seat" data-id="${a.id}" data-machine="${S.machines[0].id}">Use</button>`;
+  return `<button class="use" data-pick="${a.id}" aria-haspopup="menu">Use…</button>`;
+}
+
 function renderTable() {
   const cols = columns();
   const ms = S.machines;
@@ -158,9 +173,9 @@ function renderTable() {
         const live = machinesOn(a).some((m) => m.online);
         const tags = [
           plan(a) && `<span class="tag">${esc(plan(a))}</span>`,
-          a.extraUsage && '<span class="tag warn" title="Past the plan limit this account bills extra usage instead of stopping. Turn it off in claude.ai settings.">Extra usage</span>',
+          a.extraUsage && '<span class="tag warn" title="Past the plan limit this account bills extra usage instead of stopping. Turn it off in claude.ai settings.">Extra<span class="ph-no"> usage</span></span>',
           a.excluded && '<span class="tag skip">Skipped</span>',
-          a.threshold != null && `<span class="tag" title="Auto-switch leaves this account at ${a.threshold}% (default ${S.settings.threshold}%)">Limit ${a.threshold}%</span>`,
+          a.threshold != null && `<span class="tag ph-no" title="Auto-switch leaves this account at ${a.threshold}% (default ${S.settings.threshold}%)">Limit ${a.threshold}%</span>`,
           a.warmupOn && `<span class="tag ico ${a.warmupError ? 'warn' : ''}" title="${esc(a.warmupError ? `Auto-start failed: ${a.warmupError}` : 'Auto-start: this account’s 5-hour window starts automatically when it isn’t running')}" aria-label="Auto-start">${ICON_CLOCK}</span>`,
         ].filter(Boolean).join('');
         const cells = a.authError
@@ -172,7 +187,7 @@ function renderTable() {
             <div class="nm-mail" title="${esc(a.email)}${a.orgName ? `, ${esc(a.orgName)}` : ''}">${esc(a.email)}</div>
           </div></div>
           ${cells}
-          <div class="seats" role="group" aria-label="Machines using ${esc(nameOf(a))}">${ms.map((m) => seat(a, m)).join('')}</div>
+          <div class="seats" role="group" aria-label="Machines using ${esc(nameOf(a))}">${ms.map((m) => seat(a, m)).join('')}${useButton(a)}</div>
           <button class="dots" data-menu="${a.id}" aria-label="More for ${esc(nameOf(a))}" aria-haspopup="menu">${ICON_DOTS}</button>
           <div class="br"></div>
         </div>`;
@@ -204,7 +219,8 @@ function eventLine(e) {
 }
 
 function renderLog() {
-  const events = logAll ? S.events : S.events.slice(0, 6);
+  const few = phone() ? 3 : 6;
+  const events = logAll ? S.events : S.events.slice(0, few);
   $('#log').innerHTML =
     events
       .map((e) => {
@@ -214,7 +230,7 @@ function renderLog() {
         return `<li><time datetime="${d.toISOString()}">${today ? clock(d) : d.toLocaleDateString([], { month: 'short', day: 'numeric' })}</time><span>${esc(main)}${extra ? `<em>${esc(extra)}</em>` : ''}</span></li>`;
       })
       .join('') || '<li><span></span><span style="color:var(--text-3)">Nothing yet</span></li>';
-  $('#logMore').hidden = logAll || S.events.length <= 6;
+  $('#logMore').hidden = logAll || S.events.length <= few;
 }
 
 // ---------- token chart ----------
@@ -414,7 +430,7 @@ function openMenu(btn) {
     ['relogin', 'Sign in again'],
     ['remove', 'Remove', 'danger'],
   ].filter(Boolean);
-  showMenu(btn, btn.dataset.menu, a.id, items);
+  showMenu(btn, btn.dataset.menu, a.id, items, phone() ? `<div class="mh"><b>${esc(nameOf(a))}</b><span>${esc(a.email)}${a.orgName ? `, ${esc(a.orgName)}` : ''}</span></div>` : '');
 }
 // Machine column header: what it is, then rename / remove.
 function openMachineMenu(btn) {
@@ -434,6 +450,23 @@ function openMachineMenu(btn) {
      ${m.local ? '' : `<button role="menuitem" class="danger" data-act="mremove" data-id="${m.id}">Remove machine</button>`}`,
   );
 }
+// Which machine should use this account: every machine, with the account it's on now.
+function openPicker(btn) {
+  const a = S.accounts.find((x) => x.id === (btn.dataset.pick || btn.dataset.id));
+  if (!a) return;
+  showMenuHtml(
+    btn,
+    `p:${a.id}`,
+    `<div class="mh"><b>Use ${esc(nameOf(a))} on</b><span>${esc(a.email)}</span></div>` +
+      S.machines
+        .map((m) => {
+          const on = m.activeId === a.id;
+          const now = on ? 'Using it' : accountOf(m) ? `Now on ${nameOf(accountOf(m))}` : 'No account';
+          return `<button role="menuitemradio" aria-checked="${on}" class="pick ${on ? 'cur' : ''} ${m.online ? '' : 'away'}" data-act="seat" data-id="${a.id}" data-machine="${m.id}"><i></i><span>${esc(m.name)}</span><em>${esc(m.online ? now : `Offline · ${now}`)}</em></button>`;
+        })
+        .join(''),
+  );
+}
 // "Rename" turns the menu into a name box (a column header is too narrow to edit in place).
 function openMachineRename(m) {
   menu.innerHTML = `<form class="lim" id="mrenameForm">
@@ -444,11 +477,12 @@ function openMachineRename(m) {
   $('#mrenameForm').onsubmit = (e) => (e.preventDefault(), menu.querySelector('[data-act="mrename-save"]').click());
   $('#mrenameIn').select();
 }
-function showMenu(btn, key, id, items) {
+function showMenu(btn, key, id, items, head = '') {
   showMenuHtml(
     btn,
     key,
-    items.map(([act, label, cls]) => (cls === 'disabled' ? `<button role="menuitem" disabled>${label}</button>` : `<button role="menuitem" class="${cls || ''}" data-act="${act}" data-id="${id}">${label}</button>`)).join(''),
+    head +
+      items.map(([act, label, cls]) => (cls === 'disabled' ? `<button role="menuitem" disabled>${label}</button>` : `<button role="menuitem" class="${cls || ''}" data-act="${act}" data-id="${id}">${label}</button>`)).join(''),
   );
 }
 function showMenuHtml(btn, key, html) {
@@ -511,6 +545,8 @@ document.addEventListener(
     if (m) return menuOpen === m.dataset.menu ? closeMenu() : openMenu(m);
     const mm = ev.target.closest('[data-mmenu]');
     if (mm) return menuOpen === `m:${mm.dataset.mmenu}` ? closeMenu() : openMachineMenu(mm);
+    const pk = ev.target.closest('[data-pick]');
+    if (pk) return menuOpen === `p:${pk.dataset.pick}` ? closeMenu() : openPicker(pk);
     const el = ev.target.closest('[data-act]');
     if (ev.target.closest('#menu') && !el) return; // clicks inside the limit editor
     const { act, id } = el?.dataset || {};
@@ -519,6 +555,7 @@ document.addEventListener(
     if (act === 'mrename') return openMachineRename(machineById(id));
     if (act === 'seat' && el.classList.contains('on')) return;
     closeMenu();
+    if (act === 'seat' && el.classList.contains('cur')) return;
     if (!el) return;
     try {
       if (act === 'add') return openSheet();
@@ -528,7 +565,7 @@ document.addEventListener(
         const mach = machineById(el.dataset.machine);
         // Show the move right away; the next refresh confirms it.
         document.querySelectorAll(`.seat.on[data-machine="${mach.id}"]`).forEach((x) => x.classList.remove('on'));
-        el.classList.add('on', 'pending');
+        document.querySelector(`.seat[data-id="${id}"][data-machine="${mach.id}"]`)?.classList.add('on', 'pending');
         await call('/api/switch', { id, machine: mach.id });
         toast(multi() ? `${mach.name} now uses ${nameOf(a)}` : `Switched to ${nameOf(a)}`);
       } else if (act === 'mrename-save') {
