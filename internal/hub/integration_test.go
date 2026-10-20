@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shivam29k/claude-accounts-manager/internal/claude"
 	"github.com/Shivam29k/claude-accounts-manager/internal/hub"
 	"github.com/Shivam29k/claude-accounts-manager/internal/hub/fake"
 	"github.com/Shivam29k/claude-accounts-manager/internal/jsonx"
@@ -244,6 +245,63 @@ func TestTokenIndex(t *testing.T) {
 	// The saved index is read back the same.
 	again := hub.OpenTokenIndex(filepath.Join(dir, "projects"), filepath.Join(dir, "tokens.json"))
 	jsonEq(t, again.Series(0), idx.Series(0))
+}
+
+// Claude Code writes a reply's lines while it streams: earlier lines carry a partial output count.
+func TestTokenIndexCountsFinalUsage(t *testing.T) {
+	dir := t.TempDir()
+	projects := filepath.Join(dir, "projects", "p")
+	os.MkdirAll(projects, 0o700)
+	t0 := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC).UnixMilli()
+	line := func(id string, output int) string {
+		return string(jsonx.MustMarshal(map[string]any{"type": "assistant", "timestamp": time.UnixMilli(t0).UTC().Format("2006-01-02T15:04:05.000Z"), "requestId": "req-" + id,
+			"message": map[string]any{"id": "msg-" + id, "model": "claude-opus-5-5", "usage": map[string]any{"input_tokens": 2, "output_tokens": output, "cache_creation_input_tokens": 98, "cache_read_input_tokens": 1000}}}))
+	}
+	file := filepath.Join(projects, "s.jsonl")
+	tokensFile := filepath.Join(dir, "tokens.json")
+	total := func(idx *hub.TokenIndex) map[string]int64 {
+		out := map[string]int64{}
+		s := idx.Series(0)
+		for _, sl := range [][]hub.Slot{s.Hours, s.Models, s.Machines} {
+			for _, x := range sl {
+				for k, n := range x.Row {
+					out[k] += n
+				}
+			}
+		}
+		return out
+	}
+	accountAt := func(int64) string { return "acc" }
+	key := func(l string) string { u, _ := claude.ParseUsageLine([]byte(l)); return u.Key }
+
+	// The reply is still streaming at the first scan; its last line comes in before the second.
+	os.WriteFile(file, []byte(line("1", 8)+"\n"+line("1", 8)+"\n"), 0o600)
+	idx := hub.OpenTokenIndex(filepath.Join(dir, "projects"), tokensFile)
+	idx.Scan(accountAt)
+	jsonEq(t, total(idx), map[string]int64{"acc": 108, "claude-opus-5-5": 108, hub.LocalMachine: 108})
+	f, _ := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString(line("1", 300) + "\n" + line("2", 50) + "\n" + line("2", 100) + "\n")
+	f.Close()
+	idx.Scan(accountAt)
+	want := map[string]int64{"acc": 400 + 200, "claude-opus-5-5": 600, hub.LocalMachine: 600}
+	jsonEq(t, total(idx), want)
+	jsonEq(t, total(hub.OpenTokenIndex(filepath.Join(dir, "projects"), tokensFile)), want, "saved and read back")
+
+	// An index from before this fix counted each reply's first line and kept only the keys. It is
+	// read again from the start and gets what it missed, once.
+	old := map[string]any{"v": 4, "files": map[string]any{file: map[string]any{"off": 1 << 20}},
+		"hours":    map[string]any{"1790848800000": map[string]any{"acc": []int64{108 + 150, 2000}}},
+		"models":   map[string]any{"1790848800000": map[string]any{"claude-opus-5-5": 258}},
+		"machines": map[string]any{"1790848800000": map[string]any{hub.LocalMachine: 258}},
+		"seen":     []string{key(line("1", 8)), key(line("2", 50))}}
+	writeJSON(t, tokensFile, old)
+	idx = hub.OpenTokenIndex(filepath.Join(dir, "projects"), tokensFile)
+	idx.Scan(accountAt)
+	jsonEq(t, total(idx), want)
+	idx = hub.OpenTokenIndex(filepath.Join(dir, "projects"), tokensFile)
+	idx.Scan(accountAt)
+	jsonEq(t, total(idx), want, "migrated once")
+	eq(t, readJSON(t, tokensFile)["v"], any(float64(5)))
 }
 
 func TestHTTP(t *testing.T) {

@@ -193,6 +193,54 @@ func TestTokenCounter(t *testing.T) {
 	jsonEq(t, next.Slots, []any{[]any{time.Date(2026, 10, 1, 11, 0, 0, 0, time.UTC).UnixMilli(), map[string]any{"claude-opus-5-5": 100}}})
 }
 
+// A reply's earlier lines carry a partial output count; the counter sends the final one. A counter
+// file from before this fix (keys only) is read again and sends what it missed.
+func TestTokenCounterFinalUsage(t *testing.T) {
+	dir := t.TempDir()
+	projects := filepath.Join(dir, "projects", "p")
+	os.MkdirAll(projects, 0o700)
+	t0 := time.Date(2026, 10, 1, 10, 5, 0, 0, time.UTC).UnixMilli()
+	slot := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC).UnixMilli()
+	line := func(output int) string {
+		return string(jsonx.MustMarshal(map[string]any{"type": "assistant", "timestamp": time.UnixMilli(t0).UTC().Format("2006-01-02T15:04:05.000Z"), "requestId": "r1",
+			"message": map[string]any{"id": "m1", "model": "claude-opus-5-5", "usage": map[string]any{"input_tokens": 2, "output_tokens": output, "cache_creation_input_tokens": 98}}}))
+	}
+	f := filepath.Join(projects, "s.jsonl")
+	file := filepath.Join(dir, "tokens.json")
+	sent := func(c *Counter) int64 {
+		var n int64
+		for b := c.Batch(); b != nil; b = c.Batch() {
+			for _, s := range b.Slots {
+				eq(t, s.T, slot)
+				for _, v := range s.Row {
+					n += v
+				}
+			}
+			c.Ack(b.Seq)
+		}
+		return n
+	}
+
+	os.WriteFile(f, []byte(line(8)+"\n"), 0o600)
+	c := OpenCounter(filepath.Join(dir, "projects"), file)
+	c.Scan()
+	eq(t, sent(c), 108)
+	fh, _ := os.OpenFile(f, os.O_APPEND|os.O_WRONLY, 0)
+	fh.WriteString(line(8) + "\n" + line(300) + "\n")
+	fh.Close()
+	c.Scan()
+	eq(t, sent(c), 292, "the rest of the output")
+
+	u, _ := claude.ParseUsageLine([]byte(line(8)))
+	os.WriteFile(file, jsonx.MustMarshal(map[string]any{"files": map[string]any{f: 1 << 20}, "seen": []string{u.Key}, "pending": map[string]any{}, "batch": nil, "seq": 3}), 0o600)
+	c = OpenCounter(filepath.Join(dir, "projects"), file)
+	c.Scan()
+	eq(t, sent(c), 292, "an old counter sends what it missed")
+	c = OpenCounter(filepath.Join(dir, "projects"), file)
+	c.Scan()
+	eq(t, sent(c), 0, "once")
+}
+
 // The agent against a real hub over HTTP (fake Anthropic, temp directories).
 func TestAgentAgainstHub(t *testing.T) {
 	dir := t.TempDir()

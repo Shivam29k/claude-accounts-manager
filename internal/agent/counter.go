@@ -1,8 +1,8 @@
 package agent
 
 // Token counts from Claude Code transcripts, counted the same way as on the hub: input + output +
-// cache writes per assistant message, de-duplicated by message id + request id, in half-hour slots,
-// per model. Only totals leave this machine.
+// cache writes per assistant message at its final usage (claude.Seen), in half-hour slots, per
+// model. Only totals leave this machine.
 
 import (
 	"encoding/json"
@@ -46,8 +46,9 @@ func (s *BatchSlot) UnmarshalJSON(b []byte) error {
 }
 
 type counterFile struct {
-	Files   map[string]int64            `json:"files"`
-	Seen    []string                    `json:"seen"`
+	Files map[string]int64 `json:"files"`
+	claude.SeenState
+	Seen    []string                    `json:"seen,omitempty"` // before counted: keys only
 	Pending map[string]map[string]int64 `json:"pending"`
 	Batch   *Batch                      `json:"batch"`
 	Seq     int64                       `json:"seq"`
@@ -58,7 +59,7 @@ type Counter struct {
 	projectsDir string
 	file        string
 	st          counterFile
-	seen        map[string]bool
+	seen        *claude.Seen
 }
 
 func OpenCounter(projectsDir, file string) *Counter {
@@ -70,21 +71,24 @@ func OpenCounter(projectsDir, file string) *Counter {
 	if c.st.Pending == nil {
 		c.st.Pending = map[string]map[string]int64{}
 	}
-	c.seen = make(map[string]bool, len(c.st.Seen))
-	for _, k := range c.st.Seen {
-		c.seen[k] = true
+	if c.st.Counted == nil && len(c.st.Seen) > 0 {
+		// Older agents counted only a message's first line, which can carry a partial output count.
+		// Read every transcript again; Seen adds what those first lines missed.
+		c.st.SeenState = claude.SeenState{Legacy: c.st.Seen}
+		c.st.Files = map[string]int64{}
 	}
-	c.st.Seen = nil
+	c.seen = claude.NewSeen(c.st.SeenState)
+	c.st.SeenState, c.st.Seen = claude.SeenState{}, nil
 	return c
 }
 
 func (c *Counter) onLine(line []byte) {
 	u, ok := claude.ParseUsageLine(line)
-	if !ok || c.seen[u.Key] {
+	if !ok {
 		return
 	}
-	c.seen[u.Key] = true
-	if u.Ts == 0 || u.Tokens == 0 {
+	tokens, _ := c.seen.Add(u)
+	if u.Ts == 0 || tokens == 0 {
 		return
 	}
 	h := strconv.FormatInt(u.Ts/slotMs*slotMs, 10)
@@ -97,7 +101,7 @@ func (c *Counter) onLine(line []byte) {
 	if model == "" {
 		model = "unknown"
 	}
-	row[model] += u.Tokens
+	row[model] += tokens
 }
 
 // Scan reads what's new in the transcripts.
@@ -134,13 +138,9 @@ func (c *Counter) Scan() error {
 
 // save writes the state; caller holds mu.
 func (c *Counter) save() error {
-	c.st.Seen = make([]string, 0, len(c.seen))
-	for k := range c.seen {
-		c.st.Seen = append(c.st.Seen, k)
-	}
-	sort.Strings(c.st.Seen)
+	c.st.SeenState = c.seen.State()
 	err := jsonx.WriteJSONAtomic(c.file, c.st, 0o600)
-	c.st.Seen = nil
+	c.st.SeenState = claude.SeenState{}
 	return err
 }
 

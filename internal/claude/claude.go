@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -78,8 +79,9 @@ func SetOauthAccount(claudeJSON string, oauthAccount json.RawMessage) bool {
 
 // ---------- transcripts ----------
 // Claude Code writes one line per content block of an assistant message to
-// <claude dir>/projects/**/*.jsonl; each carries message.usage. All lines of one message share the
-// same usage, so they are counted once, by message id + request id.
+// <claude dir>/projects/**/*.jsonl; each carries message.usage. The lines of one message share a
+// key (message id + request id) but not always the same usage: lines written while the reply is
+// still streaming carry a partial output count. Seen counts each message at its largest total.
 
 // UsageLine is what a transcript line says about tokens.
 type UsageLine struct {
@@ -198,4 +200,64 @@ func ReadLines(file string, off, size int64, onLine func([]byte)) (int64, error)
 		carry = append([]byte(nil), data[start:]...)
 	}
 	return consumed, nil
+}
+
+// Seen remembers what was counted for each message, so a message's later lines add only what's
+// new (usually the rest of the output) and repeats add nothing.
+type Seen struct {
+	counted map[string][2]int64 // key -> tokens, cache reads
+	// Keys from an index that only recorded that a message was counted, not how much: the first line
+	// read again sets what was counted (the old rule counted a message's first line).
+	legacy map[string]bool
+}
+
+// SeenState is Seen as stored in a file.
+type SeenState struct {
+	Counted map[string][2]int64 `json:"counted"`
+	Legacy  []string            `json:"legacy,omitempty"`
+}
+
+func NewSeen(st SeenState) *Seen {
+	s := &Seen{counted: st.Counted, legacy: make(map[string]bool, len(st.Legacy))}
+	if s.counted == nil {
+		s.counted = map[string][2]int64{}
+	}
+	for _, k := range st.Legacy {
+		s.legacy[k] = true
+	}
+	return s
+}
+
+// FromLegacy is the Seen of an old index that kept only the keys. The transcripts must be read
+// again from the start so each message's later lines get counted.
+func FromLegacy(keys []string) *Seen { return NewSeen(SeenState{Legacy: keys}) }
+
+func (s *Seen) State() SeenState {
+	st := SeenState{Counted: s.counted, Legacy: make([]string, 0, len(s.legacy))}
+	for k := range s.legacy {
+		st.Legacy = append(st.Legacy, k)
+	}
+	sort.Strings(st.Legacy)
+	return st
+}
+
+func (s *Seen) Len() int { return len(s.counted) + len(s.legacy) }
+
+// Add takes one line and returns the tokens and cache reads it adds to what was already counted.
+func (s *Seen) Add(u UsageLine) (tokens, cacheRead int64) {
+	if s.legacy[u.Key] {
+		delete(s.legacy, u.Key)
+		s.counted[u.Key] = [2]int64{u.Tokens, u.CacheRead}
+		return 0, 0
+	}
+	c, ok := s.counted[u.Key]
+	if !ok {
+		s.counted[u.Key] = [2]int64{u.Tokens, u.CacheRead}
+		return u.Tokens, u.CacheRead
+	}
+	tokens, cacheRead = max(0, u.Tokens-c[0]), max(0, u.CacheRead-c[1])
+	if tokens > 0 || cacheRead > 0 {
+		s.counted[u.Key] = [2]int64{c[0] + tokens, c[1] + cacheRead}
+	}
+	return tokens, cacheRead
 }

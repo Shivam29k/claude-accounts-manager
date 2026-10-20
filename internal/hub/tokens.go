@@ -2,9 +2,9 @@ package hub
 
 // Token usage from Claude Code transcripts (<claude dir>/projects/**/*.jsonl), which every Claude
 // Code session on this machine writes, including ones started through the Agent SDK (IDE
-// extensions, T3 Code and similar). Lines are read once (per-file byte offsets), de-duplicated by
-// message id + request id, bucketed per half hour, and attributed to whichever account was live at
-// that moment.
+// extensions, T3 Code and similar). Lines are read once (per-file byte offsets), each message is
+// counted at its final usage (claude.Seen), bucketed per half hour, and attributed to whichever
+// account was live at that moment.
 //
 // Counted tokens = input + output + cache writes. Cache reads are kept separately: they are ~40x
 // larger and mostly re-reads of the same context.
@@ -41,7 +41,8 @@ type tokenFile struct {
 	Hours    map[string]map[string][2]int64 `json:"hours"`
 	Models   map[string]map[string]int64    `json:"models"`
 	Machines map[string]map[string]int64    `json:"machines"`
-	Seen     []string                       `json:"seen"`
+	claude.SeenState
+	Seen []string `json:"seen,omitempty"` // v3 and v4: keys only
 }
 
 // Slot is one half hour of counts: [slot start ms, {key: tokens}].
@@ -58,13 +59,13 @@ type TokenIndex struct {
 	projectsDir string
 	file        string
 	idx         tokenFile
-	seen        map[string]bool
+	seen        *claude.Seen
 	ready       bool
 	dirty       bool
 }
 
 func newTokenFile() tokenFile {
-	return tokenFile{V: 4, Files: map[string]*fileRec{}, Hours: map[string]map[string][2]int64{}, Models: map[string]map[string]int64{}, Machines: map[string]map[string]int64{}}
+	return tokenFile{V: 5, Files: map[string]*fileRec{}, Hours: map[string]map[string][2]int64{}, Models: map[string]map[string]int64{}, Machines: map[string]map[string]int64{}}
 }
 
 func OpenTokenIndex(projectsDir, file string) *TokenIndex {
@@ -73,7 +74,7 @@ func OpenTokenIndex(projectsDir, file string) *TokenIndex {
 		var head struct{ V int }
 		_ = json.Unmarshal(b, &head)
 		saved := newTokenFile()
-		if (head.V == 4 || head.V == 3) && json.Unmarshal(b, &saved) == nil {
+		if head.V >= 3 && head.V <= 5 && json.Unmarshal(b, &saved) == nil {
 			if head.V == 3 {
 				// Before machines existed everything came from this one.
 				saved.Machines = map[string]map[string]int64{}
@@ -84,7 +85,13 @@ func OpenTokenIndex(projectsDir, file string) *TokenIndex {
 					}
 					saved.Machines[h] = map[string]int64{LocalMachine: n}
 				}
-				saved.V = 4
+			}
+			if head.V < 5 {
+				// v3 and v4 counted only a message's first line, which can carry a partial output
+				// count. Read every transcript again; Seen adds what those first lines missed.
+				saved.SeenState = claude.SeenState{Legacy: saved.Seen}
+				saved.Files = nil
+				saved.V = 5
 			}
 			if saved.Files == nil {
 				saved.Files = map[string]*fileRec{}
@@ -100,11 +107,8 @@ func OpenTokenIndex(projectsDir, file string) *TokenIndex {
 			t.idx = saved
 		}
 	}
-	t.seen = make(map[string]bool, len(t.idx.Seen))
-	for _, k := range t.idx.Seen {
-		t.seen[k] = true
-	}
-	t.idx.Seen = nil
+	t.seen = claude.NewSeen(t.idx.SeenState)
+	t.idx.SeenState, t.idx.Seen = claude.SeenState{}, nil
 	t.ready = len(t.idx.Files) > 0
 	return t
 }
@@ -131,11 +135,12 @@ func addTo(m map[string]map[string]int64, h, key string, n int64) {
 // onLine counts one transcript line; accountAt names the account live at a time. Caller holds mu.
 func (t *TokenIndex) onLine(line []byte, accountAt func(int64) string) {
 	u, ok := claude.ParseUsageLine(line)
-	if !ok || t.seen[u.Key] {
+	if !ok {
 		return
 	}
-	t.seen[u.Key] = true
-	if u.Ts == 0 || (u.Tokens == 0 && u.CacheRead == 0) {
+	tokens, cacheRead := t.seen.Add(u)
+	t.dirty = t.dirty || tokens != 0 || cacheRead != 0
+	if u.Ts == 0 || (tokens == 0 && cacheRead == 0) {
 		return
 	}
 	h := slotKey(floorSlot(u.Ts))
@@ -146,29 +151,24 @@ func (t *TokenIndex) onLine(line []byte, accountAt func(int64) string) {
 	}
 	acc := accountAt(u.Ts)
 	v := row[acc]
-	v[0] += u.Tokens
-	v[1] += u.CacheRead
+	v[0] += tokens
+	v[1] += cacheRead
 	row[acc] = v
-	if u.Tokens != 0 {
-		addTo(t.idx.Machines, h, LocalMachine, u.Tokens)
+	if tokens != 0 {
+		addTo(t.idx.Machines, h, LocalMachine, tokens)
 	}
-	if u.Tokens != 0 && u.Model != "" && u.Model != "<synthetic>" {
-		addTo(t.idx.Models, h, u.Model, u.Tokens)
+	if tokens != 0 && u.Model != "" && u.Model != "<synthetic>" {
+		addTo(t.idx.Models, h, u.Model, tokens)
 	}
-	t.dirty = true
 }
 
 func (t *TokenIndex) persist() {
 	if !t.dirty {
 		return
 	}
-	t.idx.Seen = make([]string, 0, len(t.seen))
-	for k := range t.seen {
-		t.idx.Seen = append(t.idx.Seen, k)
-	}
-	sort.Strings(t.idx.Seen)
+	t.idx.SeenState = t.seen.State()
 	b, err := jsonx.Marshal(t.idx)
-	t.idx.Seen = nil
+	t.idx.SeenState = claude.SeenState{}
 	if err == nil {
 		err = jsonx.WriteFileAtomic(t.file, b, 0o600)
 	}
