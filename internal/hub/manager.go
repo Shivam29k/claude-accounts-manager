@@ -1138,6 +1138,13 @@ func validSlots(v any) []Slot {
 	if len(list) > 2000 {
 		list = list[:2000]
 	}
+	count := func(v any) (int64, bool) {
+		n, ok := v.(float64)
+		if !ok || !(n >= 0 && n < 1e12) {
+			return 0, false
+		}
+		return int64(math.Round(n)), true
+	}
 	for _, item := range list {
 		pair, _ := item.([]any)
 		if len(pair) < 2 {
@@ -1156,13 +1163,26 @@ func validSlots(v any) []Slot {
 		if len(keys) > 20 {
 			keys = keys[:20]
 		}
-		r := map[string]int64{}
+		s := Slot{T: int64(t), Usage: map[string]claude.Usage{}, Old: map[string]int64{}}
 		for _, k := range keys {
-			if n, ok := row[k].(float64); ok && n > 0 && n < 1e11 {
-				r[clean(k, 100)] = int64(math.Round(n))
+			model := clean(k, 100)
+			switch v := row[k].(type) {
+			case float64: // agents before the split send input + output + cache writes
+				if n, ok := count(v); ok && n > 0 {
+					s.Old[model] = n
+				}
+			case []any: // claude.Usage
+				var u claude.Usage
+				valid := len(v) == len(u)
+				for i := 0; valid && i < len(u); i++ {
+					u[i], valid = count(v[i])
+				}
+				if valid && !u.IsZero() {
+					s.Usage[model] = u
+				}
 			}
 		}
-		out = append(out, Slot{int64(t), r})
+		out = append(out, s)
 	}
 	return out
 }

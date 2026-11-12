@@ -14,7 +14,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -81,15 +80,38 @@ func SetOauthAccount(claudeJSON string, oauthAccount json.RawMessage) bool {
 // Claude Code writes one line per content block of an assistant message to
 // <claude dir>/projects/**/*.jsonl; each carries message.usage. The lines of one message share a
 // key (message id + request id) but not always the same usage: lines written while the reply is
-// still streaming carry a partial output count. Seen counts each message at its largest total.
+// still streaming carry a partial output count. Seen counts each message at its largest usage.
+
+// Usage is one message's tokens by kind, in the order of the U* indexes.
+type Usage [5]int64
+
+const (
+	UIn  = iota // input tokens not read from or written to the cache
+	UOut        // output tokens (thinking included)
+	UCW5        // cache writes with the 5-minute lifetime
+	UCW1        // cache writes with the 1-hour lifetime
+	UCR         // cache reads
+)
+
+// Counted is input + output + cache writes: the tokens the model took in or wrote fresh.
+func (u Usage) Counted() int64 { return u[UIn] + u[UOut] + u[UCW5] + u[UCW1] }
+
+func (u Usage) Total() int64 { return u.Counted() + u[UCR] }
+
+func (u Usage) IsZero() bool { return u == Usage{} }
+
+func (u *Usage) Add(v Usage) {
+	for i := range u {
+		u[i] += v[i]
+	}
+}
 
 // UsageLine is what a transcript line says about tokens.
 type UsageLine struct {
-	Key       string // de-duplication key
-	Ts        int64  // ms
-	Model     string
-	Tokens    int64 // input + output + cache writes
-	CacheRead int64
+	Key   string // de-duplication key
+	Ts    int64  // ms
+	Model string // model id, plus "@fast" for fast mode and "@long" for a Haiku 5 prompt over 100K tokens
+	U     Usage
 }
 
 type transcriptLine struct {
@@ -104,6 +126,11 @@ type transcriptLine struct {
 			Output        float64 `json:"output_tokens"`
 			CacheCreation float64 `json:"cache_creation_input_tokens"`
 			CacheRead     float64 `json:"cache_read_input_tokens"`
+			ByLifetime    *struct {
+				M5 float64 `json:"ephemeral_5m_input_tokens"`
+				H1 float64 `json:"ephemeral_1h_input_tokens"`
+			} `json:"cache_creation"`
+			Speed string `json:"speed"`
 		} `json:"usage"`
 	} `json:"message"`
 }
@@ -135,9 +162,23 @@ func ParseUsageLine(line []byte) (u UsageLine, ok bool) {
 	if t, err := time.Parse(time.RFC3339Nano, d.Timestamp); err == nil {
 		u.Ts = t.UnixMilli()
 	}
+	us := m.Usage
+	u.U[UIn], u.U[UOut], u.U[UCR] = int64(us.Input), int64(us.Output), int64(us.CacheRead)
+	if l := us.ByLifetime; l != nil {
+		u.U[UCW5], u.U[UCW1] = int64(l.M5), int64(l.H1)
+	}
+	// Writes the breakdown doesn't account for (older transcripts have none) count as 5-minute ones.
+	if rest := int64(us.CacheCreation) - u.U[UCW5] - u.U[UCW1]; rest > 0 {
+		u.U[UCW5] += rest
+	}
 	u.Model = m.Model
-	u.Tokens = int64(m.Usage.Input + m.Usage.Output + m.Usage.CacheCreation)
-	u.CacheRead = int64(m.Usage.CacheRead)
+	if us.Speed == "fast" {
+		u.Model += "@fast"
+	}
+	// Haiku 5 bills a request whose prompt (cache included) is over 100K tokens at higher rates.
+	if strings.HasPrefix(m.Model, "claude-haiku-5") && u.U[UIn]+u.U[UCW5]+u.U[UCW1]+u.U[UCR] > 100_000 {
+		u.Model += "@long"
+	}
 	return u, true
 }
 
@@ -205,59 +246,40 @@ func ReadLines(file string, off, size int64, onLine func([]byte)) (int64, error)
 // Seen remembers what was counted for each message, so a message's later lines add only what's
 // new (usually the rest of the output) and repeats add nothing.
 type Seen struct {
-	counted map[string][2]int64 // key -> tokens, cache reads
-	// Keys from an index that only recorded that a message was counted, not how much: the first line
-	// read again sets what was counted (the old rule counted a message's first line).
-	legacy map[string]bool
+	counted map[string]Usage
 }
 
 // SeenState is Seen as stored in a file.
 type SeenState struct {
-	Counted map[string][2]int64 `json:"counted"`
-	Legacy  []string            `json:"legacy,omitempty"`
+	Msgs map[string]Usage `json:"msgs"`
 }
 
 func NewSeen(st SeenState) *Seen {
-	s := &Seen{counted: st.Counted, legacy: make(map[string]bool, len(st.Legacy))}
+	s := &Seen{counted: st.Msgs}
 	if s.counted == nil {
-		s.counted = map[string][2]int64{}
-	}
-	for _, k := range st.Legacy {
-		s.legacy[k] = true
+		s.counted = map[string]Usage{}
 	}
 	return s
 }
 
-// FromLegacy is the Seen of an old index that kept only the keys. The transcripts must be read
-// again from the start so each message's later lines get counted.
-func FromLegacy(keys []string) *Seen { return NewSeen(SeenState{Legacy: keys}) }
+func (s *Seen) State() SeenState { return SeenState{Msgs: s.counted} }
 
-func (s *Seen) State() SeenState {
-	st := SeenState{Counted: s.counted, Legacy: make([]string, 0, len(s.legacy))}
-	for k := range s.legacy {
-		st.Legacy = append(st.Legacy, k)
-	}
-	sort.Strings(st.Legacy)
-	return st
-}
+func (s *Seen) Len() int { return len(s.counted) }
 
-func (s *Seen) Len() int { return len(s.counted) + len(s.legacy) }
-
-// Add takes one line and returns the tokens and cache reads it adds to what was already counted.
-func (s *Seen) Add(u UsageLine) (tokens, cacheRead int64) {
-	if s.legacy[u.Key] {
-		delete(s.legacy, u.Key)
-		s.counted[u.Key] = [2]int64{u.Tokens, u.CacheRead}
-		return 0, 0
-	}
+// Add takes one line and returns what it adds to what was already counted for its message: each
+// kind of token is counted at the largest value any line of the message showed.
+func (s *Seen) Add(u UsageLine) (d Usage) {
 	c, ok := s.counted[u.Key]
 	if !ok {
-		s.counted[u.Key] = [2]int64{u.Tokens, u.CacheRead}
-		return u.Tokens, u.CacheRead
+		s.counted[u.Key] = u.U
+		return u.U
 	}
-	tokens, cacheRead = max(0, u.Tokens-c[0]), max(0, u.CacheRead-c[1])
-	if tokens > 0 || cacheRead > 0 {
-		s.counted[u.Key] = [2]int64{c[0] + tokens, c[1] + cacheRead}
+	for i := range d {
+		d[i] = max(0, u.U[i]-c[i])
 	}
-	return tokens, cacheRead
+	if !d.IsZero() {
+		c.Add(d)
+		s.counted[u.Key] = c
+	}
+	return d
 }

@@ -14,6 +14,13 @@ export function compact(n) {
   return String(Math.round(n));
 }
 
+// US dollars: "$0.42", "$12.30", "$123", "$1.4K"; exact: "$13,989".
+export function money(n, exact = false) {
+  if (n < 10) return `$${n.toFixed(2)}`;
+  if (n < 1000 || (exact && n < 1e6)) return `$${Math.round(n).toLocaleString('en-US')}`;
+  return `$${compact(n)}`;
+}
+
 export function ago(ts, nowMs = Date.now()) {
   if (!ts) return 'never';
   const s = Math.round((nowMs - ts) / 1000);

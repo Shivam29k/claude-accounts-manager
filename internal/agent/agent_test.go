@@ -174,7 +174,7 @@ func TestTokenCounter(t *testing.T) {
 	c.Scan()
 	b := c.Batch()
 	slot := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC).UnixMilli()
-	jsonEq(t, b, map[string]any{"seq": 1, "slots": []any{[]any{slot, map[string]any{"claude-opus-5-5": 100, "claude-haiku-5-5": 100}}}})
+	jsonEq(t, b, map[string]any{"seq": 1, "slots": []any{[]any{slot, map[string]any{"claude-opus-5-5": []int{1, 9, 90, 0, 5000}, "claude-haiku-5-5": []int{1, 9, 90, 0, 5000}}}}})
 	c.Ack(0) // not applied yet
 	eq(t, c.Batch().Seq, 1, "same batch again")
 
@@ -190,11 +190,11 @@ func TestTokenCounter(t *testing.T) {
 	c.Ack(8)
 	next := c.Batch()
 	eq(t, next.Seq, 9)
-	jsonEq(t, next.Slots, []any{[]any{time.Date(2026, 10, 1, 11, 0, 0, 0, time.UTC).UnixMilli(), map[string]any{"claude-opus-5-5": 100}}})
+	jsonEq(t, next.Slots, []any{[]any{time.Date(2026, 10, 1, 11, 0, 0, 0, time.UTC).UnixMilli(), map[string]any{"claude-opus-5-5": []int{1, 9, 90, 0, 5000}}}})
 }
 
 // A reply's earlier lines carry a partial output count; the counter sends the final one. A counter
-// file from before this fix (keys only) is read again and sends what it missed.
+// file from before the split starts again and sends everything, split.
 func TestTokenCounterFinalUsage(t *testing.T) {
 	dir := t.TempDir()
 	projects := filepath.Join(dir, "projects", "p")
@@ -213,7 +213,7 @@ func TestTokenCounterFinalUsage(t *testing.T) {
 			for _, s := range b.Slots {
 				eq(t, s.T, slot)
 				for _, v := range s.Row {
-					n += v
+					n += v.Counted()
 				}
 			}
 			c.Ack(b.Seq)
@@ -231,11 +231,13 @@ func TestTokenCounterFinalUsage(t *testing.T) {
 	c.Scan()
 	eq(t, sent(c), 292, "the rest of the output")
 
-	u, _ := claude.ParseUsageLine([]byte(line(8)))
-	os.WriteFile(file, jsonx.MustMarshal(map[string]any{"files": map[string]any{f: 1 << 20}, "seen": []string{u.Key}, "pending": map[string]any{}, "batch": nil, "seq": 3}), 0o600)
+	os.WriteFile(file, jsonx.MustMarshal(map[string]any{"files": map[string]any{f: 1 << 20}, "counted": map[string]any{"k": []int{1, 2}}, "pending": map[string]any{}, "batch": nil, "seq": 3}), 0o600)
 	c = OpenCounter(filepath.Join(dir, "projects"), file)
 	c.Scan()
-	eq(t, sent(c), 292, "an old counter sends what it missed")
+	b := c.Batch()
+	eq(t, b.Seq, 4, "numbering goes on")
+	jsonEq(t, b.Slots, []any{[]any{slot, map[string]any{"claude-opus-5-5": []int{2, 300, 98, 0, 0}}}}, "an old counter sends everything again, split")
+	c.Ack(b.Seq)
 	c = OpenCounter(filepath.Join(dir, "projects"), file)
 	c.Scan()
 	eq(t, sent(c), 0, "once")

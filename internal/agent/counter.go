@@ -1,8 +1,8 @@
 package agent
 
-// Token counts from Claude Code transcripts, counted the same way as on the hub: input + output +
-// cache writes per assistant message at its final usage (claude.Seen), in half-hour slots, per
-// model. Only totals leave this machine.
+// Token counts from Claude Code transcripts, counted the same way as on the hub: each assistant
+// message at its final usage (claude.Seen), split into input, output, cache writes and cache
+// reads, in half-hour slots, per model. Only these totals leave this machine.
 
 import (
 	"encoding/json"
@@ -24,10 +24,10 @@ type Batch struct {
 	Slots []BatchSlot `json:"slots"`
 }
 
-// BatchSlot is [slot start ms, {model: tokens}].
+// BatchSlot is [slot start ms, {model: claude.Usage}].
 type BatchSlot struct {
 	T   int64
-	Row map[string]int64
+	Row map[string]claude.Usage
 }
 
 func (s BatchSlot) MarshalJSON() ([]byte, error) { return jsonx.Marshal([]any{s.T, s.Row}) }
@@ -45,13 +45,17 @@ func (s *BatchSlot) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(pair[1], &s.Row)
 }
 
+// counterV is the counter file's version. Version 2 split the counts; a file from before is
+// started again, so every transcript is read and sent again with the split.
+const counterV = 2
+
 type counterFile struct {
+	V     int              `json:"v"`
 	Files map[string]int64 `json:"files"`
 	claude.SeenState
-	Seen    []string                    `json:"seen,omitempty"` // before counted: keys only
-	Pending map[string]map[string]int64 `json:"pending"`
-	Batch   *Batch                      `json:"batch"`
-	Seq     int64                       `json:"seq"`
+	Pending map[string]map[string]claude.Usage `json:"pending"`
+	Batch   *Batch                             `json:"batch"`
+	Seq     int64                              `json:"seq"`
 }
 
 type Counter struct {
@@ -64,21 +68,24 @@ type Counter struct {
 
 func OpenCounter(projectsDir, file string) *Counter {
 	c := &Counter{projectsDir: projectsDir, file: file}
-	jsonx.ReadJSON(file, &c.st)
+	var head struct {
+		V   int   `json:"v"`
+		Seq int64 `json:"seq"`
+	}
+	jsonx.ReadJSON(file, &head)
+	if head.V == counterV {
+		jsonx.ReadJSON(file, &c.st)
+	} else {
+		c.st = counterFile{V: counterV, Seq: head.Seq}
+	}
 	if c.st.Files == nil {
 		c.st.Files = map[string]int64{}
 	}
 	if c.st.Pending == nil {
-		c.st.Pending = map[string]map[string]int64{}
-	}
-	if c.st.Counted == nil && len(c.st.Seen) > 0 {
-		// Older agents counted only a message's first line, which can carry a partial output count.
-		// Read every transcript again; Seen adds what those first lines missed.
-		c.st.SeenState = claude.SeenState{Legacy: c.st.Seen}
-		c.st.Files = map[string]int64{}
+		c.st.Pending = map[string]map[string]claude.Usage{}
 	}
 	c.seen = claude.NewSeen(c.st.SeenState)
-	c.st.SeenState, c.st.Seen = claude.SeenState{}, nil
+	c.st.SeenState = claude.SeenState{}
 	return c
 }
 
@@ -87,21 +94,23 @@ func (c *Counter) onLine(line []byte) {
 	if !ok {
 		return
 	}
-	tokens, _ := c.seen.Add(u)
-	if u.Ts == 0 || tokens == 0 {
+	d := c.seen.Add(u)
+	if u.Ts == 0 || d.IsZero() {
 		return
 	}
 	h := strconv.FormatInt(u.Ts/slotMs*slotMs, 10)
 	row := c.st.Pending[h]
 	if row == nil {
-		row = map[string]int64{}
+		row = map[string]claude.Usage{}
 		c.st.Pending[h] = row
 	}
 	model := u.Model
 	if model == "" {
 		model = "unknown"
 	}
-	row[model] += tokens
+	v := row[model]
+	v.Add(d)
+	row[model] = v
 }
 
 // Scan reads what's new in the transcripts.

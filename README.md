@@ -74,7 +74,7 @@ Whatever account the machine was signed in to is kept: it's added to the hub if 
 - **Switching** is one click on the dot in an account's row. **Auto-switch options** are behind the arrow next to the slider: which limits count, and whether to go to the account with the most room or the next one in your list. Drag rows to reorder.
 - **Per-account settings** live in each row's ⋯ menu: a custom limit, skipping the account in auto-switch, auto-start, sign in again, remove.
 - **Auto-start** sends `hi` on Haiku through the Claude Code CLI, using only that account's token. It costs a few tokens and leaves your live login alone. At most once per 15 minutes per account.
-- **The token chart** counts input, output and cache-write tokens from Claude Code's transcripts on every machine. Usage from before a machine was added shows as "Other" in the Accounts view.
+- **The usage chart** counts every token in Claude Code's transcripts on every machine, split into input, output, cache writes and cache reads (the same tokens Claude Code's own stats count), by account, model, machine or type. It also shows what those tokens would cost at Anthropic's API list prices; a subscription isn't billed per token. Usage from before a machine was added shows as "Other" in the Accounts view.
 - **A session didn't switch?** It's probably using an API key or another config directory. The app lists those at the top of the page.
 - **Sign-in rate-limited?** Wait for the countdown, then try once with a fresh link. Retrying sooner can extend the block.
 

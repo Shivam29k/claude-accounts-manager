@@ -170,18 +170,21 @@ func TestRemoteTokenAttribution(t *testing.T) {
 	t0 := time.Now().UnixMilli() - 2*3600_000
 	m.Timeline = []hub.TimelineEntry{{Ts: t0 - 1, ID: hub.NullStr(a1.ID)}}
 	slot := t0/1800_000*1800_000 + 1800_000
+	// An agent from before the split sends totals; they are kept as old usage.
 	e.sync(t, p.Token, map[string]any{"tokens": map[string]any{"seq": 1, "slots": []any{
 		[]any{slot, map[string]any{"claude-opus-5-5": 300, "claude-haiku-5-5": 100}},
 		[]any{slot - 86400_000*30, map[string]any{"claude-opus-5-5": 50}},
 	}}})
 	e.sync(t, p.Token, map[string]any{"tokens": map[string]any{"seq": 1, "slots": []any{[]any{slot, map[string]any{"claude-opus-5-5": 999}}}}}) // a resend is ignored
-	s := e.tokens.Series(0)
-	var hours, machines []map[string]int64
-	for i := range s.Hours {
-		hours = append(hours, s.Hours[i].Row)
-		machines = append(machines, s.Machines[i].Row)
-	}
-	jsonEq(t, hours, []map[string]int64{{"other": 50}, {a1.ID: 400}})
-	jsonEq(t, machines, []map[string]int64{{m.ID: 50}, {m.ID: 400}})
-	jsonEq(t, s.Models[len(s.Models)-1].Row, map[string]int64{"claude-opus-5-5": 300, "claude-haiku-5-5": 100})
+	s := e.tokens.Series(0, 1800_000, 0)
+	jsonEq(t, sums(s), map[string]int64{"acc:other": 50, "acc:" + a1.ID: 400, "machine:" + m.ID: 450, "model:claude-opus-5-5": 350, "model:claude-haiku-5-5": 100, "old": 450})
+
+	// The upgraded agent sends everything again, split: in the half hour it covers, that replaces
+	// the old totals; the month-old half hour (transcripts gone) keeps them.
+	e.sync(t, p.Token, map[string]any{"tokens": map[string]any{"seq": 2, "slots": []any{
+		[]any{slot, map[string]any{"claude-opus-5-5": []any{2, 98, 200, 0, 5000}, "claude-haiku-5-5": []any{1, 9, 90, 0, 0}, "bad": []any{1, -1, 0, 0, 0}}},
+	}}})
+	s = e.tokens.Series(0, 1800_000, 0)
+	jsonEq(t, sums(s), map[string]int64{"acc:other": 50, "acc:" + a1.ID: 400, "machine:" + m.ID: 450, "model:claude-opus-5-5": 350, "model:claude-haiku-5-5": 100,
+		"in": 3, "out": 107, "cw": 290, "cr": 5000, "old": 50})
 }

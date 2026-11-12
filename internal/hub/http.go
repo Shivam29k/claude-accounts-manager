@@ -146,8 +146,14 @@ func (s *server) routes(key string, b map[string]any, q map[string][]string) (an
 			// One extra day so the browser can cut day boundaries in its own time zone.
 			from = nowMs() - span - 86400_000
 		}
-		series := s.Tokens.Series(from)
-		return jsonx.ObjOf("now", nowMs(), "hours", series.Hours, "models", series.Models, "machines", series.Machines, "first", series.First, "ready", series.Ready), nil
+		// Days start at the browser's midnight: tz is its offset from UTC in minutes (east positive).
+		bucket, offset := slotMs, int64(0)
+		if first(q["bucket"]) == "day" {
+			tz, _ := strconv.ParseInt(first(q["tz"]), 10, 64)
+			bucket, offset = 86400_000, ((-tz*60_000)%86400_000+86400_000)%86400_000
+		}
+		series := s.Tokens.Series(from, bucket, offset)
+		return jsonx.ObjOf("now", nowMs(), "rows", series.Rows, "prices", series.Prices, "first", series.First, "ready", series.Ready), nil
 	case "POST /api/switch":
 		return m.SwitchMachine(strOrEmpty(b["machine"]), strOrEmpty(b["id"]))
 	case "POST /api/login/start":

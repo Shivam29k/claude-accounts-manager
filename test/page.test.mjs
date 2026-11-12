@@ -1,7 +1,7 @@
 // The page's helper functions (public/lib.js). Optional: needs Node.js (node --test test/*.test.mjs).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { axisStep, chartBins, compact, modelInfo, plan } from '../public/lib.js';
+import { axisStep, chartBins, compact, modelInfo, money, plan } from '../public/lib.js';
 
 test('page helpers: model names, plans, numbers, chart buckets', () => {
   assert.deepEqual(modelInfo('claude-opus-5-5'), { fam: 'opus', ver: '5.5' });
@@ -14,6 +14,10 @@ test('page helpers: model names, plans, numbers, chart buckets', () => {
   assert.equal(compact(950), '950');
   assert.equal(compact(1234), '1.2K');
   assert.equal(compact(98_200_000), '98M');
+  assert.equal(money(0.4199), '$0.42');
+  assert.equal(money(123.4), '$123');
+  assert.equal(money(13989.07), '$14K');
+  assert.equal(money(13989.07, true), '$13,989');
   assert.deepEqual(axisStep(23_000_000), { step: 10_000_000, top: 30_000_000 });
   const now = new Date(2026, 9, 18, 12, 30).getTime();
   assert.equal(chartBins('24h', null, now).out.length, 24);

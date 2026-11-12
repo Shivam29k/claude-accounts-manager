@@ -5,7 +5,9 @@ package hub_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Shivam29k/claude-accounts-manager/internal/claude"
 	"github.com/Shivam29k/claude-accounts-manager/internal/hub"
 	"github.com/Shivam29k/claude-accounts-manager/internal/hub/fake"
 	"github.com/Shivam29k/claude-accounts-manager/internal/jsonx"
@@ -204,6 +205,37 @@ func TestPublicStateHasNoTokens(t *testing.T) {
 	}
 }
 
+// sums adds up a series by account, machine and model, and by kind of token.
+func sums(s hub.Series) map[string]int64 {
+	out := map[string]int64{}
+	for _, r := range s.Rows {
+		n := r.In + r.Out + r.CacheW5 + r.CacheW1 + r.Old
+		out["acc:"+r.Account] += n
+		out["machine:"+r.Machine] += n
+		out["model:"+r.Model] += n
+		out["in"] += r.In
+		out["out"] += r.Out
+		out["cw"] += r.CacheW5 + r.CacheW1
+		out["cr"] += r.CacheR
+		out["old"] += r.Old
+	}
+	for k, v := range out {
+		if v == 0 {
+			delete(out, k)
+		}
+	}
+	return out
+}
+
+func usd(s hub.Series) (total float64) {
+	for _, r := range s.Rows {
+		if r.USD != nil {
+			total += *r.USD
+		}
+	}
+	return math.Round(total*1e6) / 1e6
+}
+
 func TestTokenIndex(t *testing.T) {
 	dir := t.TempDir()
 	projects := filepath.Join(dir, "projects", "p")
@@ -211,7 +243,8 @@ func TestTokenIndex(t *testing.T) {
 	t0 := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC).UnixMilli()
 	line := func(id string, ts int64, model string) string {
 		return string(jsonx.MustMarshal(map[string]any{"type": "assistant", "timestamp": time.UnixMilli(ts).UTC().Format("2006-01-02T15:04:05.000Z"), "requestId": "req-" + id,
-			"message": map[string]any{"id": "msg-" + id, "model": model, "usage": map[string]any{"input_tokens": 1, "output_tokens": 9, "cache_creation_input_tokens": 90, "cache_read_input_tokens": 1000}}}))
+			"message": map[string]any{"id": "msg-" + id, "model": model, "usage": map[string]any{"input_tokens": 1, "output_tokens": 9, "cache_creation_input_tokens": 90, "cache_read_input_tokens": 1000,
+				"cache_creation": map[string]any{"ephemeral_5m_input_tokens": 30, "ephemeral_1h_input_tokens": 60}}}}))
 	}
 	file := filepath.Join(projects, "s.jsonl")
 	// Claude writes one line per content block; the second line repeats the same usage.
@@ -224,27 +257,33 @@ func TestTokenIndex(t *testing.T) {
 		return "acc-b"
 	}
 	idx.Scan(accountAt)
-	s := idx.Series(0)
-	rows := func(sl []hub.Slot) []map[string]int64 {
-		var out []map[string]int64
-		for _, x := range sl {
-			out = append(out, x.Row)
-		}
-		return out
-	}
-	jsonEq(t, rows(s.Hours), []map[string]int64{{"acc-a": 100}, {"acc-b": 100}})
-	jsonEq(t, rows(s.Models), []map[string]int64{{"claude-opus-5-5": 100}, {"claude-sonnet-5-5": 100}})
+	s := idx.Series(0, 1800_000, 0)
+	// Opus 5.5: 1 x $4 + 9 x $20 + 30 x $5 + 60 x $8 + 1000 x $0.20 per million = $0.001014.
+	// Sonnet 5.5: 1 x $2 + 9 x $10 + 30 x $2.50 + 60 x $4 + 1000 x $0.10 per million = $0.000507.
+	jsonEq(t, s.Rows, []any{
+		// time, account, machine, model, input, output, cache writes 5m and 1h, cache reads, old, USD
+		[]any{t0, "acc-a", hub.LocalMachine, "claude-opus-5-5", 1, 9, 30, 60, 1000, 0, 0.001014},
+		[]any{t0 + 3600_000, "acc-b", hub.LocalMachine, "claude-sonnet-5-5", 1, 9, 30, 60, 1000, 0, 0.000507},
+	})
+	jsonEq(t, s.Prices["claude-sonnet-5-5"], []float64{2, 10, 2.5, 4, 0.1})
 
 	f, _ := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString(line("3", t0+3600_000, "claude-opus-5-5") + "\n" + line("2", t0+3600_000, "claude-sonnet-5-5") + "\n")
 	f.Close()
 	idx.Scan(accountAt)
-	s = idx.Series(0)
-	jsonEq(t, s.Hours[len(s.Hours)-1].Row, map[string]int64{"acc-b": 200})
+	s = idx.Series(0, 1800_000, 0)
+	jsonEq(t, sums(s), map[string]int64{"acc:acc-a": 100, "acc:acc-b": 200, "machine:" + hub.LocalMachine: 300,
+		"model:claude-opus-5-5": 200, "model:claude-sonnet-5-5": 100, "in": 3, "out": 27, "cw": 270, "cr": 3000})
+
+	// Days that start at 05:30 UTC hold all three replies.
+	day := idx.Series(0, 86400_000, 5*3600_000+1800_000)
+	eq(t, len(day.Rows), 3)
+	eq(t, day.Rows[0].T, time.Date(2026, 10, 1, 5, 30, 0, 0, time.UTC).UnixMilli())
+	eq(t, usd(day), usd(s))
 
 	// The saved index is read back the same.
 	again := hub.OpenTokenIndex(filepath.Join(dir, "projects"), filepath.Join(dir, "tokens.json"))
-	jsonEq(t, again.Series(0), idx.Series(0))
+	jsonEq(t, again.Series(0, 1800_000, 0), s)
 }
 
 // Claude Code writes a reply's lines while it streams: earlier lines carry a partial output count.
@@ -259,41 +298,29 @@ func TestTokenIndexCountsFinalUsage(t *testing.T) {
 	}
 	file := filepath.Join(projects, "s.jsonl")
 	tokensFile := filepath.Join(dir, "tokens.json")
-	total := func(idx *hub.TokenIndex) map[string]int64 {
-		out := map[string]int64{}
-		s := idx.Series(0)
-		for _, sl := range [][]hub.Slot{s.Hours, s.Models, s.Machines} {
-			for _, x := range sl {
-				for k, n := range x.Row {
-					out[k] += n
-				}
-			}
-		}
-		return out
-	}
+	total := func(idx *hub.TokenIndex) map[string]int64 { return sums(idx.Series(0, 1800_000, 0)) }
 	accountAt := func(int64) string { return "acc" }
-	key := func(l string) string { u, _ := claude.ParseUsageLine([]byte(l)); return u.Key }
 
 	// The reply is still streaming at the first scan; its last line comes in before the second.
 	os.WriteFile(file, []byte(line("1", 8)+"\n"+line("1", 8)+"\n"), 0o600)
 	idx := hub.OpenTokenIndex(filepath.Join(dir, "projects"), tokensFile)
 	idx.Scan(accountAt)
-	jsonEq(t, total(idx), map[string]int64{"acc": 108, "claude-opus-5-5": 108, hub.LocalMachine: 108})
+	jsonEq(t, total(idx), map[string]int64{"acc:acc": 108, "model:claude-opus-5-5": 108, "machine:" + hub.LocalMachine: 108, "in": 2, "out": 8, "cw": 98, "cr": 1000})
 	f, _ := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString(line("1", 300) + "\n" + line("2", 50) + "\n" + line("2", 100) + "\n")
 	f.Close()
 	idx.Scan(accountAt)
-	want := map[string]int64{"acc": 400 + 200, "claude-opus-5-5": 600, hub.LocalMachine: 600}
+	want := map[string]int64{"acc:acc": 600, "model:claude-opus-5-5": 600, "machine:" + hub.LocalMachine: 600, "in": 4, "out": 400, "cw": 196, "cr": 2000}
 	jsonEq(t, total(idx), want)
 	jsonEq(t, total(hub.OpenTokenIndex(filepath.Join(dir, "projects"), tokensFile)), want, "saved and read back")
 
-	// An index from before this fix counted each reply's first line and kept only the keys. It is
-	// read again from the start and gets what it missed, once.
-	old := map[string]any{"v": 4, "files": map[string]any{file: map[string]any{"off": 1 << 20}},
-		"hours":    map[string]any{"1790848800000": map[string]any{"acc": []int64{108 + 150, 2000}}},
-		"models":   map[string]any{"1790848800000": map[string]any{"claude-opus-5-5": 258}},
-		"machines": map[string]any{"1790848800000": map[string]any{hub.LocalMachine: 258}},
-		"seen":     []string{key(line("1", 8)), key(line("2", 50))}}
+	// An index from before the split kept totals only. It is read again from the start; where the
+	// transcripts are still there the split replaces the totals.
+	old := map[string]any{"v": 5, "files": map[string]any{file: map[string]any{"off": 1 << 20}},
+		"hours":    map[string]any{"1790848800000": map[string]any{"acc": []int64{600, 2000}}},
+		"models":   map[string]any{"1790848800000": map[string]any{"claude-opus-5-5": 600}},
+		"machines": map[string]any{"1790848800000": map[string]any{hub.LocalMachine: 600}},
+		"counted":  map[string]any{"x": []int64{1, 2}}}
 	writeJSON(t, tokensFile, old)
 	idx = hub.OpenTokenIndex(filepath.Join(dir, "projects"), tokensFile)
 	idx.Scan(accountAt)
@@ -301,7 +328,48 @@ func TestTokenIndexCountsFinalUsage(t *testing.T) {
 	idx = hub.OpenTokenIndex(filepath.Join(dir, "projects"), tokensFile)
 	idx.Scan(accountAt)
 	jsonEq(t, total(idx), want, "migrated once")
-	eq(t, readJSON(t, tokensFile)["v"], any(float64(5)))
+	saved := readJSON(t, tokensFile)
+	eq(t, saved["v"], any(float64(6)))
+	eq(t, saved["old"], nil, "no old rows left")
+}
+
+// Totals from before the split whose transcripts are gone stay, shared out over accounts and
+// models, with their cost estimated from the split usage of the same model.
+func TestTokenIndexKeepsOldTotals(t *testing.T) {
+	dir := t.TempDir()
+	projects := filepath.Join(dir, "projects", "p")
+	os.MkdirAll(projects, 0o700)
+	t0 := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC).UnixMilli()
+	os.WriteFile(filepath.Join(projects, "s.jsonl"), []byte(string(jsonx.MustMarshal(map[string]any{"type": "assistant", "timestamp": time.UnixMilli(t0).UTC().Format("2006-01-02T15:04:05.000Z"), "requestId": "r",
+		"message": map[string]any{"id": "m", "model": "claude-opus-5-5", "usage": map[string]any{"input_tokens": 0, "output_tokens": 1000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}}}))+"\n"), 0o600)
+	tokensFile := filepath.Join(dir, "tokens.json")
+	h := "1790000000000" // transcripts gone from disk
+	writeJSON(t, tokensFile, map[string]any{"v": 5, "files": map[string]any{},
+		"hours":    map[string]any{h: map[string]any{"a": []int64{300, 9000}, "b": []int64{100, 1000}}},
+		"models":   map[string]any{h: map[string]any{"claude-opus-5-5": 300, "claude-haiku-5-5": 100}},
+		"machines": map[string]any{h: map[string]any{hub.LocalMachine: 350, "mac": 50}}})
+	idx := hub.OpenTokenIndex(filepath.Join(dir, "projects"), tokensFile)
+	idx.Scan(func(int64) string { return "a" })
+	s := idx.Series(0, 1800_000, 0)
+	got := sums(s)
+	eq(t, got["old"], int64(400))
+	eq(t, got["cr"], int64(10000), "this machine's cache reads")
+	eq(t, got["machine:mac"], int64(50))
+	eq(t, got["model:claude-opus-5-5"], int64(300+1000))
+	eq(t, got["acc:a"], int64(300+1000))
+	// Opus 5.5 split usage cost $0.02 for 1000 counted tokens; the old 300 Opus tokens are
+	// estimated at the same rate, the Haiku ones (no split usage) at the average.
+	eq(t, usd(s), 0.02+0.006+0.002)
+
+	// Half of another half hour's usage is still on disk: the old total adds only the other half.
+	h2 := t0 / 1800_000 * 1800_000
+	writeJSON(t, tokensFile, map[string]any{"v": 5, "files": map[string]any{},
+		"hours":    map[string]any{fmt.Sprint(h2): map[string]any{"a": []int64{2000, 0}}},
+		"models":   map[string]any{fmt.Sprint(h2): map[string]any{"claude-opus-5-5": 2000}},
+		"machines": map[string]any{fmt.Sprint(h2): map[string]any{hub.LocalMachine: 2000}}})
+	idx = hub.OpenTokenIndex(filepath.Join(dir, "projects"), tokensFile)
+	idx.Scan(func(int64) string { return "a" })
+	jsonEq(t, sums(idx.Series(0, 1800_000, 0)), map[string]int64{"acc:a": 2000, "machine:" + hub.LocalMachine: 2000, "model:claude-opus-5-5": 2000, "out": 1000, "old": 1000})
 }
 
 func TestHTTP(t *testing.T) {
@@ -352,12 +420,12 @@ func TestHTTP(t *testing.T) {
 	eq(t, get(closed.URL+"/api/state", nil).StatusCode, 403)
 	eq(t, get(closed.URL+"/api/state", map[string]string{"Tailscale-User-Login": "Me@Example.com"}).StatusCode, 200)
 
-	res = get(open.URL+"/api/tokens?range=24h", nil)
+	res = get(open.URL+"/api/tokens?range=7d&bucket=day&tz=330", nil)
 	b, _ = io.ReadAll(res.Body)
 	var tk map[string]any
 	json.Unmarshal(b, &tk)
 	eq(t, tk["ready"], any(false))
-	jsonEq(t, tk["hours"], []any{})
+	jsonEq(t, tk["rows"], []any{})
 
 	// Downloads: this platform is served from the hub's own binary; others need a release.
 	self := filepath.Join(t.TempDir(), "cam")

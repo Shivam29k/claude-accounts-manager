@@ -178,14 +178,27 @@ main.wide { max-width: 1040px; }
 /* Token chart */
 .chart { margin-top: 16px; padding: 16px; }
 .ch-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-.hero { margin-top: 4px; display: flex; align-items: baseline; gap: 8px; }
-.hero b { font-size: 26px; font-weight: 650; letter-spacing: -.02em; }
-.hero span { font-size: 13px; color: var(--text-2); }
+/* Two totals that also choose what the chart shows */
+.hero { margin-top: 4px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; }
+.hero button { appearance: none; border: 0; border-bottom: 2px solid transparent; background: none; padding: 0 0 2px; display: inline-flex; align-items: baseline; gap: 6px; font: inherit; color: var(--text-3); cursor: pointer; }
+.hero button b { font-size: 26px; font-weight: 650; letter-spacing: -.02em; color: var(--text-2); }
+.hero button span { font-size: 13px; }
+.hero button[aria-pressed="true"] { border-bottom-color: var(--orange); color: var(--text-2); }
+.hero button[aria-pressed="true"] b { color: var(--text); }
+.hero button:hover b { color: var(--text); }
+#tokSpan { font-size: 13px; color: var(--text-2); }
+.kinds { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 12px; font-size: 12.5px; color: var(--text-2); }
+.kinds span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.kinds i { width: 8px; height: 8px; border-radius: 2px; }
+.kinds b { color: var(--text); font-weight: 600; }
+.ch-note { margin: 12px 0 0; font-size: 12px; line-height: 1.45; color: var(--text-3); }
 .ctrls { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 9px; border: 1px solid var(--rule); background: var(--bg); }
 .seg button { appearance: none; border: 0; background: none; padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; color: var(--text-3); cursor: pointer; }
 .seg button[aria-pressed="true"] { background: var(--hover); color: var(--text); }
-.plot { position: relative; height: 190px; margin-top: 18px; }
+#viewSel { display: none; appearance: none; -webkit-appearance: none; border: 1px solid var(--rule); border-radius: 9px; padding: 4px 26px 4px 10px; font: 600 12px var(--font); color: var(--text);
+  background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23B0AEA5' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 8px center / 12px; }
+.plot { position: relative; height: 190px; margin-top: 16px; }
 .grid { position: absolute; left: 40px; right: 0; border-top: 1px solid var(--rule); }
 .grid span { position: absolute; left: -40px; top: -7px; width: 32px; text-align: right; font-size: 10.5px; color: var(--text-3); }
 .bins { position: absolute; inset: 0 0 0 40px; display: flex; align-items: flex-end; }
@@ -298,15 +311,18 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   .tfoot .link { white-space: nowrap; font-size: 12.5px; }
   .chart { margin-top: 10px; padding: 12px 10px 12px; }
   .ch-head { flex-direction: column; align-items: stretch; gap: 8px; }
-  .ch-head > div:first-child { display: flex; align-items: baseline; gap: 8px; }
-  .hero { margin-top: 0; }
-  .hero b { font-size: 20px; }
-  .hero span { font-size: 12px; }
+  .ch-head > div:first-child .cap { display: none; }
+  .hero { margin-top: 0; gap: 2px 16px; }
+  .hero button b { font-size: 21px; }
+  .hero button span { font-size: 12px; }
+  #tokSpan { display: none; }
+  .kinds { margin-top: 8px; gap: 3px 12px; font-size: 11.5px; }
+  .ch-note { margin-top: 8px; font-size: 11px; }
   .ctrls { justify-content: space-between; flex-wrap: nowrap; gap: 6px; }
   .seg { padding: 2px; }
   .seg button { padding: 4px 6px; font-size: 11px; }
-  #views { flex: 1 1 auto; min-width: 0; }
-  #views button { flex: 1 1 auto; min-width: 0; padding: 4px 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #views { display: none; }
+  #viewSel { display: block; flex: none; }
   #ranges { flex: none; }
   .plot { height: 112px; margin-top: 12px; }
   .grid { left: 32px; }

@@ -1,4 +1,4 @@
-import { ago, axisStep, chartBins, clock, compact, esc, modelInfo, nameOf, plan, untilText } from './lib.js';
+import { ago, axisStep, chartBins, clock, compact, esc, modelInfo, money, nameOf, plan, untilText } from './lib.js';
 
 const $ = (s) => document.querySelector(s);
 
@@ -16,6 +16,7 @@ let S = null; // /api/state
 let T = null; // /api/tokens
 let range = localStorage.getItem('cam.range') || '7d';
 let view = localStorage.getItem('cam.view') || 'accounts';
+let metric = localStorage.getItem('cam.metric') === 'usd' ? 'usd' : 'tokens';
 let editing = false, renaming = false, drag = null, swallowClick = false, relogin = null, logAll = false;
 
 async function call(path, body) {
@@ -237,11 +238,19 @@ function renderLog() {
 
 // Series definitions for the current view: how to key a raw id, its name, colour and stack order.
 function seriesFor(byModel) {
+  if (byModel === 'kinds') {
+    return {
+      key: (k) => k,
+      name: (k) => KINDS[k][0],
+      color: (k) => KINDS[k][1],
+      order: (tot) => ['old', 'cr', 'cw', 'in', 'out'].filter((k) => tot[k]),
+    };
+  }
   if (byModel === true) {
     const versions = {}, extra = [];
     return {
       key(id) {
-        const { fam, ver } = modelInfo(id);
+        const { fam, ver } = modelInfo(id.split('@')[0]); // "@fast" / "@long" price tags
         if (fam === 'other') return 'other';
         if (!FAMILY[fam] && !extra.includes(fam)) {
           if (extra.length) return 'other'; // a second unknown family folds into Other
@@ -276,34 +285,83 @@ function seriesFor(byModel) {
   };
 }
 
+const VIEWS = [['accounts', 'By account'], ['models', 'By model'], ['machines', 'By machine'], ['kinds', 'By type']];
+
+// Kinds of tokens: name and colour. "old" is usage from before the split was kept.
+const KINDS = { in: ['Input', PAL[1]], out: ['Output', PAL[0]], cw: ['Cache write', PAL[4]], cr: ['Cache read', PAL[3]], old: ['Not split', OTHER] };
+
+// One /api/tokens row: [time, account, machine, model, input, output, 5m cache writes, 1h cache
+// writes, cache reads, old (not split), USD or null]. Returns tokens and dollars by kind; usd is
+// null when the model has no known price.
+function rowKinds(r) {
+  const [, , , model, inp, out, cw5, cw1, cr, old, usd] = r;
+  const tokens = { in: inp, out, cw: cw5 + cw1, cr, old };
+  const p = T.prices?.[model];
+  if (usd == null || !p) return { tokens, usd: null };
+  const d = { in: (inp * p[0]) / 1e6, out: (out * p[1]) / 1e6, cw: (cw5 * p[2] + cw1 * p[3]) / 1e6, cr: (cr * p[4]) / 1e6 };
+  // What's left of the row's cost is the estimate for its old usage.
+  d.old = Math.max(0, usd - d.in - d.out - d.cw - d.cr);
+  return { tokens, usd: d };
+}
+
 function renderChart() {
   if (!S || !T) return;
   const { out: bins, every, span } = chartBins(range, T.first);
   // The Machines view only makes sense with more than one machine.
-  const hasMachines = multi() || (T.machines || []).some(([, row]) => Object.keys(row).some((k) => k !== 'local'));
+  const hasMachines = multi() || (T.rows || []).some((r) => r[2] !== 'local');
   $('#views [data-view="machines"]').hidden = !hasMachines;
   const v = view === 'machines' && !hasMachines ? 'accounts' : view;
-  const byModel = v === 'models' ? true : v === 'machines' ? 'machines' : false;
+  const byModel = v === 'models' ? true : v === 'machines' ? 'machines' : v === 'kinds' ? 'kinds' : false;
   const ser = seriesFor(byModel);
+  const usdMode = metric === 'usd';
+  const fmt = usdMode ? money : compact;
   for (const b of bins) b.v = {};
+  const kindTok = {}, kindUsd = {};
+  let unpriced = 0, oldTok = 0;
   let j = 0;
-  for (const [t, row] of (byModel === true ? T.models : byModel ? T.machines : T.hours) || []) {
+  for (const r of T.rows || []) {
+    const t = r[0];
     while (j < bins.length && t >= bins[j].e) j++;
     if (j >= bins.length) break;
     if (t < bins[j].s) continue;
-    for (const [id, n] of Object.entries(row)) {
-      const k = ser.key(id);
-      bins[j].v[k] = (bins[j].v[k] || 0) + n;
-    }
+    const k = rowKinds(r);
+    const vals = usdMode ? k.usd || {} : k.tokens;
+    for (const [kind, n] of Object.entries(k.tokens)) kindTok[kind] = (kindTok[kind] || 0) + n;
+    if (k.usd) for (const [kind, n] of Object.entries(k.usd)) kindUsd[kind] = (kindUsd[kind] || 0) + n;
+    else unpriced += Object.values(k.tokens).reduce((x, y) => x + y, 0);
+    oldTok += r[9];
+    const add = (key, n) => n && (bins[j].v[key] = (bins[j].v[key] || 0) + n);
+    if (byModel === 'kinds') for (const [kind, n] of Object.entries(vals)) add(kind, n);
+    else add(ser.key(byModel === true ? r[3] : byModel ? r[2] : r[1]), Object.values(vals).reduce((x, y) => x + y, 0));
   }
   const sum = (o) => Object.values(o).reduce((x, y) => x + y, 0);
   const totals = {};
   for (const b of bins) for (const [k, n] of Object.entries(b.v)) totals[k] = (totals[k] || 0) + n;
   const series = ser.order(totals);
-  $('#tokTotal').textContent = T.ready ? compact(sum(totals)) : '–';
+  $('#tokTotal').textContent = T.ready ? compact(sum(kindTok)) : '–';
+  $('#usdTotal').textContent = T.ready ? money(sum(kindUsd), true) : '–';
   $('#tokSpan').textContent = span;
+  document.querySelectorAll('#metric button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.metric === metric)));
+  const kinds = usdMode ? kindUsd : kindTok;
+  $('#kinds').innerHTML = T.ready
+    ? Object.keys(KINDS)
+        .filter((k) => kinds[k] >= (usdMode ? 0.005 : 1))
+        .map((k) => `<span><i style="background:${KINDS[k][1]}"></i>${KINDS[k][0]} <b>${fmt(kinds[k])}</b></span>`)
+        .join('')
+    : '';
+  const notes = [];
+  if (usdMode || v === 'kinds') notes.push('API cost: what these tokens would cost at Anthropic’s API list prices. A subscription isn’t billed per token.');
+  if (oldTok) notes.push('Not split: older usage kept only as a total, from before the split or from a machine whose agent needs updating. Its cost is estimated, and other machines’ cache reads are missing from it.');
+  if (unpriced && usdMode) notes.push(`${compact(unpriced)} tokens are from models without a known price and aren’t in the cost.`);
+  $('#tokNote').textContent = notes.join(' ');
+  $('#tokNote').hidden = !notes.length;
   document.querySelectorAll('#ranges button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.range === range)));
   document.querySelectorAll('#views button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === v)));
+  // Phones pick the view from a menu instead of the buttons.
+  const sel = $('#viewSel');
+  const opts = VIEWS.filter(([k]) => k !== 'machines' || hasMachines);
+  if (sel.options.length !== opts.length) sel.innerHTML = opts.map(([k, name]) => `<option value="${k}">${name}</option>`).join('');
+  sel.value = v;
 
   const plot = $('#plot');
   const max = Math.max(0, ...bins.map((b) => sum(b.v)));
@@ -314,19 +372,22 @@ function renderChart() {
   }
   const { step, top } = axisStep(max);
   let grid = '';
-  for (let i = 1; i <= 3; i++) grid += `<div class="grid" style="bottom:${(i / 3) * 100}%"><span>${compact(step * i)}</span></div>`;
-  grid += '<div class="grid" style="bottom:0"><span>0</span></div>';
+  for (let i = 1; i <= 3; i++) grid += `<div class="grid" style="bottom:${(i / 3) * 100}%"><span>${fmt(step * i)}</span></div>`;
+  grid += `<div class="grid" style="bottom:0"><span>${usdMode ? '$0' : '0'}</span></div>`;
+  const unit = usdMode ? '' : ' tokens';
   plot.innerHTML = `${grid}<div class="bins">${bins
     .map((b, i) => {
       const segs = series.filter((k) => b.v[k]).map((k) => `<i style="flex:${b.v[k]} 1 0;background:${ser.color(k)}"></i>`).join('');
-      return `<div class="bin" data-i="${i}" tabindex="0" aria-label="${esc(`${b.tip}: ${compact(sum(b.v))} tokens`)}"><div class="stack" style="height:${(sum(b.v) / top) * 100}%">${segs}</div></div>`;
+      return `<div class="bin" data-i="${i}" tabindex="0" aria-label="${esc(`${b.tip}: ${fmt(sum(b.v))}${unit}`)}"><div class="stack" style="height:${(sum(b.v) / top) * 100}%">${segs}</div></div>`;
     })
     .join('')}</div>`;
   $('#xl').innerHTML = bins.map((b, i) => `<span>${(bins.length - 1 - i) % every === 0 ? esc(b.label) : ''}</span>`).join('');
-  $('#legend').innerHTML = series.slice().reverse().map((k) => `<span><i style="background:${ser.color(k)}"></i>${esc(ser.name(k))} <b>${compact(totals[k])}</b></span>`).join('');
+  // The Types view's legend is the split line above.
+  $('#legend').innerHTML =
+    byModel === 'kinds' ? '' : series.slice().reverse().map((k) => `<span><i style="background:${ser.color(k)}"></i>${esc(ser.name(k))} <b>${fmt(totals[k])}</b></span>`).join('');
   $('#tokTable').innerHTML =
-    `<caption>Tokens per period</caption><tr><th>Period</th>${series.map((k) => `<th>${esc(ser.name(k))}</th>`).join('')}</tr>` +
-    bins.map((b) => `<tr><td>${esc(b.tip)}</td>${series.map((k) => `<td>${b.v[k] || 0}</td>`).join('')}</tr>`).join('');
+    `<caption>${usdMode ? 'API cost in US dollars' : 'Tokens'} per period</caption><tr><th>Period</th>${series.map((k) => `<th>${esc(ser.name(k))}</th>`).join('')}</tr>` +
+    bins.map((b) => `<tr><td>${esc(b.tip)}</td>${series.map((k) => `<td>${usdMode ? (b.v[k] || 0).toFixed(2) : b.v[k] || 0}</td>`).join('')}</tr>`).join('');
 
   // Hover / focus tooltip: every series in that bar, value first.
   const tip = $('#tip');
@@ -339,18 +400,18 @@ function renderChart() {
     tip.replaceChildren();
     const head = document.createElement('div');
     head.className = 't';
-    head.textContent = `${b.tip} · ${compact(sum(b.v))}`;
+    head.textContent = `${b.tip} · ${fmt(sum(b.v))}`;
     tip.append(head);
     for (const k of rows) {
       const r = document.createElement('div');
       r.className = 'r';
       const key = document.createElement('i');
       key.style.background = ser.color(k);
-      const v = document.createElement('b');
-      v.textContent = compact(b.v[k]);
+      const val = document.createElement('b');
+      val.textContent = fmt(b.v[k]);
       const n = document.createElement('span');
       n.textContent = ser.name(k);
-      r.append(key, v, n);
+      r.append(key, val, n);
       tip.append(r);
     }
     if (!rows.length) {
@@ -385,10 +446,24 @@ function renderChart() {
 
 async function loadTokens() {
   try {
-    T = await call(`/api/tokens?range=${range}`);
+    // Past a day the chart counts whole local days, so the hub sums them for this time zone.
+    const days = range === '24h' ? '' : `&bucket=day&tz=${-new Date().getTimezoneOffset()}`;
+    T = await call(`/api/tokens?range=${range}${days}`);
     renderChart();
   } catch {}
 }
+$('#viewSel').onchange = (e) => {
+  view = e.target.value;
+  localStorage.setItem('cam.view', view);
+  renderChart();
+};
+$('#metric').onclick = (e) => {
+  const b = e.target.closest('[data-metric]');
+  if (!b) return;
+  metric = b.dataset.metric;
+  localStorage.setItem('cam.metric', metric);
+  renderChart();
+};
 $('#views').onclick = (e) => {
   const b = e.target.closest('[data-view]');
   if (!b) return;
