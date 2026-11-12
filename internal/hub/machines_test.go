@@ -185,6 +185,22 @@ func TestRemoteTokenAttribution(t *testing.T) {
 		[]any{slot, map[string]any{"claude-opus-5-5": []any{2, 98, 200, 0, 5000}, "claude-haiku-5-5": []any{1, 9, 90, 0, 0}, "bad": []any{1, -1, 0, 0, 0}}},
 	}}})
 	s = e.tokens.Series(0, 1800_000, 0)
+	for _, r := range s.Rows {
+		if r.CacheR < 0 || r.Old < 0 {
+			t.Fatal("negative", r)
+		}
+	}
 	jsonEq(t, sums(s), map[string]int64{"acc:other": 50, "acc:" + a1.ID: 400, "machine:" + m.ID: 450, "model:claude-opus-5-5": 350, "model:claude-haiku-5-5": 100,
 		"in": 3, "out": 107, "cw": 290, "cr": 5000, "old": 50})
+
+	// Part of the month-old half hour is still on disk: the old total adds the rest, and has no
+	// cache reads of its own to scale.
+	e.sync(t, p.Token, map[string]any{"tokens": map[string]any{"seq": 3, "slots": []any{
+		[]any{slot - 86400_000*30, map[string]any{"claude-opus-5-5": []any{0, 20, 0, 0, 700}}},
+	}}})
+	s = e.tokens.Series(0, 1800_000, 0)
+	got := sums(s)
+	eq(t, got["old"], int64(30))
+	eq(t, got["cr"], int64(5700))
+	eq(t, got["machine:"+m.ID], int64(450))
 }

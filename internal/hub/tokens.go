@@ -507,7 +507,7 @@ func (t *TokenIndex) Series(from, bucket, offset int64) Series {
 			_, machine, _ := splitKey(k)
 			o, n := oldBy[machine], newBy[machine]
 			for i := range v {
-				if n[i] > 0 {
+				if n[i] > 0 && o[i] > 0 {
 					v[i] = int64(math.Round(float64(v[i]) * float64(max(0, o[i]-n[i])) / float64(o[i])))
 				}
 			}
