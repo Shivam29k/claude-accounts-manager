@@ -43,6 +43,19 @@ loginctl enable-linger "$USER"
 
 To build it yourself instead, install [Go](https://go.dev/dl/) 1.26 or newer and run `make` in a clone of this repository.
 
+### Updating
+
+If the hub runs as the systemd service, install the binaries to `~/.local/lib/claude-accounts-manager` and point `ExecStart` at that folder; `deploy/update.sh` then keeps it up to date from GitHub releases. Run it from a clone of this repository:
+
+```sh
+deploy/update.sh             # install the latest release
+deploy/update.sh v2.0.1      # or a given one
+deploy/update.sh --status    # installed, latest and rollback versions
+deploy/update.sh --rollback  # back to the previous set
+```
+
+It downloads every platform's binary (the hub serves them to your other machines), checks them against the release's `SHA256SUMS`, restarts the service and rolls back by itself if the new version doesn't start. It only installs a release whose commit is already in your clone, so code that reached GitHub some other way is refused; `git pull` first if you released from another machine.
+
 ## Use it from your phone
 
 The app only listens on 127.0.0.1. Put it on your [Tailscale](https://tailscale.com) network:
@@ -116,7 +129,19 @@ chmod +x ~/.claude-accounts-agent/claude-accounts-manager
 
 ## Contributing
 
-`make test` runs the test suite. It needs no network and doesn't touch your Claude files. `make release VERSION=x.y.z` builds every platform into `dist/`; pushing a `v*` tag publishes them as a GitHub release.
+`make test` runs the test suite. It needs no network and doesn't touch your Claude files. `make release VERSION=x.y.z` builds every platform into `dist/` for a local look.
+
+### Releasing
+
+Releases are built by GitHub Actions, never on a laptop or the hub:
+
+1. Merge to `main` and wait for CI to pass.
+2. Tag it with the next version ([semver](https://semver.org): `vMAJOR.MINOR.PATCH`) and push the tag:
+   ```sh
+   git tag -a v2.0.1 -m "v2.0.1" && git push origin v2.0.1
+   ```
+   The Release workflow tests, builds every platform with that version and publishes them with `SHA256SUMS` as a GitHub release.
+3. On the hub, run `deploy/update.sh`.
 
 ## Disclaimer
 
