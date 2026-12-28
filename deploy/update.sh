@@ -2,13 +2,12 @@
 # Install a GitHub release of Claude Accounts Manager on a hub that runs the systemd user service.
 #
 #   deploy/update.sh              install the latest release
-#   deploy/update.sh v2.0.1       install that release
-#   deploy/update.sh --rollback   go back to the set that was installed before
+#   deploy/update.sh v2.0.1       install that release (an older one too, to go back)
 #   deploy/update.sh --status     show the installed and latest versions
 #
 # It downloads every platform's binary (the hub hands them to other machines), checks them against
-# the release's SHA256SUMS, keeps the current set for --rollback, restarts the service and rolls
-# back on its own if the new version doesn't come up.
+# the release's SHA256SUMS, restarts the service and puts the old files back if the new version
+# doesn't come up. No copy of the old version is kept after a successful update.
 #
 # Run it from a clone of the repository: it only installs a release whose tagged commit is already
 # in that clone, so code that reached GitHub without passing through your copy (a stolen token, a
@@ -55,27 +54,16 @@ restart_and_check() {
 install_set() {
 	local from=$1 f
 	for f in "$from"/*; do
+		[ -f "$f" ] || continue
 		cp -p "$f" "$LIB/.$(basename "$f").new"
 		mv -f "$LIB/.$(basename "$f").new" "$LIB/$(basename "$f")"
 	done
 }
 
-rollback() {
-	[ -x "$LIB/previous/$BIN" ] || die "nothing to roll back to ($LIB/previous is empty)"
-	local want
-	want=$("$LIB/previous/$BIN" version)
-	say "rolling back $(installed) -> $want"
-	install_set "$LIB/previous"
-	restart_and_check "$want" || die "the service didn't come back on $want either; see: journalctl --user -u $SERVICE"
-	say "running $want"
-}
-
 case "${1:-}" in
---rollback) rollback; exit ;;
 --status)
 	echo "installed: $(installed)"
 	echo "latest:    $(gh release view -R "$REPO" --json tagName -q .tagName 2>/dev/null || echo unknown)"
-	[ -x "$LIB/previous/$BIN" ] && echo "rollback:  $("$LIB/previous/$BIN" version)"
 	exit ;;
 -h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit ;;
 esac
@@ -123,23 +111,21 @@ cp -p "$work/$BIN-linux-$arch" "$work/$BIN"
 got=$("$work/$BIN" version)
 [ "$got" = "$want" ] || die "the $tag binary says it is $got; nothing was changed"
 
-# Keep the current set for --rollback.
-if [ -x "$LIB/$BIN" ]; then
-	rm -rf "$LIB/previous.new"
-	mkdir "$LIB/previous.new"
-	cp -p "$LIB/$BIN" "$LIB"/SHA256SUMS "$LIB/$BIN"-* "$LIB/previous.new/" 2>/dev/null || true
-	rm -rf "$LIB/previous"
-	mv "$LIB/previous.new" "$LIB/previous"
-fi
-rm -f "$LIB/$BIN.prev" # the old single-file backup, replaced by previous/
-
+# Hold the current files until the new version is up, in case it isn't.
 old=$(installed)
-install_set "$work"
+mkdir "$work/old"
+cp -p "$LIB/$BIN" "$LIB"/SHA256SUMS "$LIB/$BIN"-* "$work/old/" 2>/dev/null || true
+rm -rf "$LIB/previous" "$LIB/$BIN.prev" # backups kept by earlier versions of this script
+
+install_set "$work" # files only, so old/ stays put
 say "installed $want (was $old); restarting $SERVICE"
 if restart_and_check "$want"; then
 	say "running $want"
-else
-	say "$want didn't come up; rolling back"
-	rollback
-	exit 1
+	exit 0
 fi
+say "$want didn't come up; putting $old back"
+[ -x "$work/old/$BIN" ] || die "no old version to put back; see: journalctl --user -u $SERVICE"
+install_set "$work/old"
+restart_and_check "$old" || die "$old didn't come back either; see: journalctl --user -u $SERVICE"
+say "running $old again"
+exit 1

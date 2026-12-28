@@ -49,12 +49,11 @@ If the hub runs as the systemd service, install the binaries to `~/.local/lib/cl
 
 ```sh
 deploy/update.sh             # install the latest release
-deploy/update.sh v2.0.1      # or a given one
-deploy/update.sh --status    # installed, latest and rollback versions
-deploy/update.sh --rollback  # back to the previous set
+deploy/update.sh v2.0.1      # or a given one, older ones too
+deploy/update.sh --status    # installed and latest versions
 ```
 
-It downloads every platform's binary (the hub serves them to your other machines), checks them against the release's `SHA256SUMS`, restarts the service and rolls back by itself if the new version doesn't start. It only installs a release whose commit is already in your clone, so code that reached GitHub some other way is refused; `git pull` first if you released from another machine.
+It downloads every platform's binary (the hub serves them to your other machines), checks them against the release's `SHA256SUMS`, restarts the service and puts the old version back by itself if the new one doesn't start. It only installs a release whose commit is already in your clone, so code that reached GitHub some other way is refused; `git pull` first if you released from another machine.
 
 ## Use it from your phone
 
