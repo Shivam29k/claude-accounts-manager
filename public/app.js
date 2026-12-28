@@ -6,7 +6,7 @@ const $ = (s) => document.querySelector(s);
 const PAL = ['#C15F3C', '#3F7FC4', '#6F8F3A', '#8A6FD8', '#B08A1E'];
 const OTHER = '#5F5E5A';
 // Model view groups by family; each family keeps one colour.
-const FAMILY = { opus: ['Opus', PAL[0]], sonnet: ['Sonnet', PAL[1]], haiku: ['Haiku', PAL[2]], fable: ['Fable', PAL[3]] };
+const FAMILY = { opus: ['Opus', PAL[0]], sonnet: ['Sonnet', PAL[1]], haiku: ['Haiku', PAL[2]], fable: ['Fable', PAL[3]], mythos: ['Mythos', PAL[4]] };
 
 const ICON_GRIP = '<svg viewBox="0 0 12 12" fill="currentColor"><circle cx="4" cy="2.5" r="1.1"/><circle cx="8" cy="2.5" r="1.1"/><circle cx="4" cy="6" r="1.1"/><circle cx="8" cy="6" r="1.1"/><circle cx="4" cy="9.5" r="1.1"/><circle cx="8" cy="9.5" r="1.1"/></svg>';
 const ICON_CLOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>';
@@ -261,7 +261,7 @@ function seriesFor(byModel) {
       },
       name: (k) => (k === 'other' ? 'Other' : `${FAMILY[k]?.[0] || k[0].toUpperCase() + k.slice(1)} ${[...versions[k]].sort((x, y) => parseFloat(y) - parseFloat(x)).join(', ')}`),
       color: (k) => (k === 'other' ? OTHER : FAMILY[k]?.[1] || PAL[4]),
-      order: (tot) => ['other', 'opus', 'sonnet', 'haiku', 'fable', ...extra].filter((k) => tot[k]),
+      order: (tot) => ['other', 'opus', 'sonnet', 'haiku', 'fable', 'mythos', ...extra].filter((k) => tot[k]),
     };
   }
   if (byModel === 'machines') {

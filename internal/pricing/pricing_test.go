@@ -10,6 +10,11 @@ import (
 func TestRates(t *testing.T) {
 	// The model pricing table, column by column: input, 5m writes, 1h writes, cache reads, output.
 	for id, want := range map[string][5]float64{
+		"claude-opus-5-6":           {4, 5, 8, 0.20, 20},
+		"claude-opus-5-6@fast":      {4, 5, 8, 0.20, 20}, // no fast mode: standard rates
+		"claude-sonnet-5-6":         {2, 2.5, 4, 0.10, 10},
+		"claude-opus-5-7":           {4, 5, 8, 0.20, 20}, // newer than the table: newest Opus prices
+		"claude-sonnet-6":           {2, 2.5, 4, 0.10, 10},
 		"claude-opus-5-5":           {4, 5, 8, 0.20, 20},
 		"claude-opus-5-5@fast":      {8, 10, 16, 0.40, 40},
 		"claude-fable-5-1":          {10, 12.5, 20, 0.25, 50},
@@ -32,8 +37,10 @@ func TestRates(t *testing.T) {
 			}
 		}
 	}
-	if _, ok := Rates("<synthetic>"); ok {
-		t.Error("synthetic has a price")
+	for _, id := range []string{"<synthetic>", "claude-opus-3", "claude-sonnet-4-1", "claude-newfamily-1"} {
+		if _, ok := Rates(id); ok {
+			t.Error(id, "has a price")
+		}
 	}
 	// 1M of each kind on Opus 5.5: 4 + 20 + 5 + 8 + 0.2.
 	usd, _ := Cost("claude-opus-5-5", claude.Usage{1e6, 1e6, 1e6, 1e6, 1e6})
