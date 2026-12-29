@@ -3,10 +3,13 @@ import { ago, axisStep, chartBins, clock, compact, esc, modelInfo, money, nameOf
 const $ = (s) => document.querySelector(s);
 
 // Chart colours (validated for contrast and colour-blind separation on the dark surface).
-const PAL = ['#C15F3C', '#3F7FC4', '#6F8F3A', '#8A6FD8', '#B08A1E'];
+// Eight series colours for the dark panel, in this order: the order keeps neighbouring colours apart
+// for colour-blind readers too (validated: adjacent CVD ΔE >= 10, normal-vision ΔE >= 21, >= 3:1 on
+// the panel). Past eight, series fold into a grey "Other" that names what it holds.
+const PAL = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
 const OTHER = '#5F5E5A';
 // Model view groups by family; each family keeps one colour.
-const FAMILY = { opus: ['Opus', PAL[0]], sonnet: ['Sonnet', PAL[1]], haiku: ['Haiku', PAL[2]], fable: ['Fable', PAL[3]], mythos: ['Mythos', PAL[4]] };
+const FAMILY = { opus: ['Opus', PAL[1]], sonnet: ['Sonnet', PAL[0]], haiku: ['Haiku', PAL[2]], fable: ['Fable', PAL[6]], mythos: ['Mythos', PAL[4]] };
 
 const ICON_GRIP = '<svg viewBox="0 0 12 12" fill="currentColor"><circle cx="4" cy="2.5" r="1.1"/><circle cx="8" cy="2.5" r="1.1"/><circle cx="4" cy="6" r="1.1"/><circle cx="8" cy="6" r="1.1"/><circle cx="4" cy="9.5" r="1.1"/><circle cx="8" cy="9.5" r="1.1"/></svg>';
 const ICON_CLOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>';
@@ -260,7 +263,7 @@ function seriesFor(byModel) {
         return fam;
       },
       name: (k) => (k === 'other' ? 'Other' : `${FAMILY[k]?.[0] || k[0].toUpperCase() + k.slice(1)} ${[...versions[k]].sort((x, y) => parseFloat(y) - parseFloat(x)).join(', ')}`),
-      color: (k) => (k === 'other' ? OTHER : FAMILY[k]?.[1] || PAL[4]),
+      color: (k) => (k === 'other' ? OTHER : FAMILY[k]?.[1] || PAL[7]),
       order: (tot) => ['other', 'opus', 'sonnet', 'haiku', 'fable', 'mythos', ...extra].filter((k) => tot[k]),
     };
   }
@@ -274,12 +277,24 @@ function seriesFor(byModel) {
       order: (tot) => [...(tot.other ? ['other'] : []), ...[...known.keys()].filter((id) => tot[id])],
     };
   }
-  // Accounts in table order, each with its own colour. "Other" is usage from before tracking began,
-  // from removed accounts, or from accounts past the fifth colour.
+  // Accounts in table order, each with its own colour. The grey series holds usage no account was
+  // live for (before tracking began), from removed accounts and from accounts past the eighth
+  // colour, and is named after what it holds: one account alone keeps its own name.
   const known = new Map(S.accounts.filter((a) => a.colorIdx < PAL.length).map((a) => [a.id, a]));
+  const byId = new Map(S.accounts.map((a) => [a.id, a]));
+  const folded = new Set();
   return {
-    key: (id) => (known.has(id) ? id : 'other'),
-    name: (k) => (k === 'other' ? 'Other' : nameOf(known.get(k))),
+    key(id) {
+      if (known.has(id)) return id;
+      folded.add(id === 'other' ? 'Untracked' : byId.has(id) ? nameOf(byId.get(id)) : 'Removed accounts');
+      return 'other';
+    },
+    name(k) {
+      if (k !== 'other') return nameOf(known.get(k));
+      const names = [...folded].sort((x, y) => (x === 'Untracked') - (y === 'Untracked') || x.localeCompare(y));
+      if (names.length === 1) return names[0];
+      return names.length <= 3 ? names.join(' + ') : `Other (${names.length})`;
+    },
     color: (k) => (k === 'other' ? OTHER : PAL[known.get(k).colorIdx]),
     order: (tot) => [...(tot.other ? ['other'] : []), ...S.accounts.filter((a) => known.has(a.id) && tot[a.id]).map((a) => a.id)],
   };
@@ -288,7 +303,7 @@ function seriesFor(byModel) {
 const VIEWS = [['accounts', 'By account'], ['models', 'By model'], ['machines', 'By machine'], ['kinds', 'By type']];
 
 // Kinds of tokens: name and colour. "old" is usage from before the split was kept.
-const KINDS = { in: ['Input', PAL[1]], out: ['Output', PAL[0]], cw: ['Cache write', PAL[4]], cr: ['Cache read', PAL[3]], old: ['Not split', OTHER] };
+const KINDS = { in: ['Input', PAL[0]], out: ['Output', PAL[1]], cw: ['Cache write', PAL[3]], cr: ['Cache read', PAL[6]], old: ['Not split', OTHER] };
 
 // One /api/tokens row: [time, account, machine, model, input, output, 5m cache writes, 1h cache
 // writes, cache reads, old (not split), USD or null]. Returns tokens and dollars by kind; usd is
@@ -332,7 +347,10 @@ function renderChart() {
     oldTok += r[9];
     const add = (key, n) => n && (bins[j].v[key] = (bins[j].v[key] || 0) + n);
     if (byModel === 'kinds') for (const [kind, n] of Object.entries(vals)) add(kind, n);
-    else add(ser.key(byModel === true ? r[3] : byModel ? r[2] : r[1]), Object.values(vals).reduce((x, y) => x + y, 0));
+    else {
+      const n = Object.values(vals).reduce((x, y) => x + y, 0);
+      if (n) add(ser.key(byModel === true ? r[3] : byModel ? r[2] : r[1]), n); // key() only for rows that count
+    }
   }
   const sum = (o) => Object.values(o).reduce((x, y) => x + y, 0);
   const totals = {};
